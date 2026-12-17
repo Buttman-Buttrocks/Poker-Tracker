@@ -1,0 +1,3126 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#090d12" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>Poker Tracker Plus</title>
+
+  <!-- Inter Font -->
+  <link rel="stylesheet" href="fonts/inter.css" />
+
+  <!-- Tailwind CSS CDN -->
+  <link rel="stylesheet" href="tailwind.css" />
+
+  <!-- Lucide Icons CDN -->
+  <script src="vendor/lucide.min.js"></script>
+
+  <!-- jsPDF CDN (with print-to-PDF fallback) -->
+  <script src="vendor/jspdf.umd.min.js"></script>
+  <script src="native-shim.js"></script>
+
+  <style>
+    .pb-safe {
+      padding-bottom: env(safe-area-inset-bottom, 0px);
+    }
+    input[type="number"]::-webkit-inner-spin-button,
+    input[type="number"]::-webkit-outer-spin-button {
+      -webkit-appearance: none;
+      margin: 0;
+    }
+    input[type="number"] {
+      -moz-appearance: textfield;
+    }
+    .scroll-smooth-touch {
+      -webkit-overflow-scrolling: touch;
+    }
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+  </style>
+</head>
+<body class="h-[100dvh] w-full bg-[#06090d] text-slate-100 font-sans antialiased selection:bg-emerald-500/30 flex flex-col overflow-hidden">
+
+  <!-- Main Mobile-First Locked 100dvh Shell -->
+  <div id="app-shell" class="w-full max-w-md mx-auto flex-1 flex flex-col min-h-0 bg-[#090d12] sm:border-x sm:border-white/10 shadow-2xl relative overflow-hidden print:hidden">
+    <!-- Top App Bar -->
+    <header id="app-header" class="shrink-0 bg-[#090d12]/95 border-b border-white/10 px-4 py-3 flex items-center justify-between"></header>
+
+    <!-- Main Tab Content (Only middle list scrolls) -->
+    <main id="app-main" class="flex-1 flex flex-col min-h-0 overflow-hidden"></main>
+
+    <!-- 5-Tab Bottom Navigation Bar -->
+    <nav id="app-nav" class="shrink-0 w-full bg-[#0b1017] border-t border-white/10 pb-safe"></nav>
+  </div>
+
+  <!-- Modal Root -->
+  <div id="modal-root" class="print:hidden"></div>
+
+  <!-- Hidden File Input for JSON Backup Restore -->
+  <input id="backup-file-input" type="file" accept=".json,application/json" class="hidden" />
+
+  <!-- Dedicated Printable Report (Offline Fallback) -->
+  <div id="print-root" class="hidden print:block bg-white text-slate-900 p-8 font-sans"></div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      // =========================================================================
+      // 1. STORAGE KEYS & INITIAL DATA
+      // =========================================================================
+      const STORAGE_KEY = 'poker-tracker-tab1-players';
+      const CHIPS_STORAGE_KEY = 'poker-tracker-tab2-chips';
+      const HISTORY_STORAGE_KEY = 'poker-tracker-tab4-history';
+      const SETTLED_STORAGE_KEY = 'poker-tracker-plus-settled-transfers';
+      const GLOBAL_PAYMENTS_KEY = 'poker-tracker-plus-global-payments';
+
+      const sortPlayersAlphabetically = (list) =>
+        [...list].sort((a, b) =>
+          (a.name || '').trim().localeCompare((b.name || '').trim(), undefined, {
+            sensitivity: 'base',
+          })
+        );
+
+      const sortChipsAscending = (list) =>
+        [...list].sort((a, b) => (parseFloat(a.value) || 0) - (parseFloat(b.value) || 0));
+
+      const INITIAL_PLAYERS = sortPlayersAlphabetically([
+        { id: '1', name: 'Abhishek', pot: 0, inHand: 0 },
+        { id: '2', name: 'Amber', pot: 0, inHand: 0 },
+        { id: '3', name: 'Amulya', pot: 0, inHand: 0 },
+        { id: '4', name: 'Ayush', pot: 0, inHand: 0 },
+        { id: '5', name: 'Bhoomik', pot: 0, inHand: 0 },
+        { id: '6', name: 'Krishna', pot: 0, inHand: 0 },
+        { id: '7', name: 'Rhythm', pot: 0, inHand: 0 },
+        { id: '8', name: 'Sameehan', pot: 0, inHand: 0 },
+        { id: '9', name: 'Sid', pot: 0, inHand: 0 },
+        { id: '10', name: 'Sumit', pot: 0, inHand: 0 },
+      ]);
+
+      const INITIAL_CHIPS = sortChipsAscending([
+        { id: 'c1', value: 1, chips: 0 },
+        { id: 'c2', value: 2.5, chips: 0 },
+        { id: 'c3', value: 5, chips: 0 },
+        { id: 'c4', value: 10, chips: 0 },
+      ]);
+
+      // =========================================================================
+      // 2. UTILITIES & LOCAL STORAGE
+      // =========================================================================
+      const formatCalcNumber = (num) => {
+        if (!Number.isFinite(num)) return 0;
+        const fixed = Number(num.toFixed(2));
+        return Object.is(fixed, -0) ? 0 : fixed;
+      };
+
+      const formatTwoDecimals = (num) => {
+        const n = Number(num);
+        return Number.isFinite(n) ? n.toFixed(2) : '0.00';
+      };
+
+      const escapeHtml = (str) =>
+        String(str ?? '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+
+      function readStorage(key, fallback, normalize) {
+        try {
+          const raw = window.localStorage.getItem(key);
+          const parsed = raw ? JSON.parse(raw) : fallback;
+          return normalize ? normalize(parsed) : parsed;
+        } catch (err) {
+          console.error('LocalStorage read error:', err);
+          return normalize ? normalize(fallback) : fallback;
+        }
+      }
+
+      function writeStorage(key, value) {
+        try {
+          window.localStorage.setItem(key, JSON.stringify(value));
+        } catch (err) {
+          console.error('LocalStorage write error:', err);
+        }
+      }
+
+      function icon(name, size = 16, extraClass = '') {
+        return `<i data-lucide="${name}" style="width:${size}px;height:${size}px" class="inline-block shrink-0 ${extraClass}"></i>`;
+      }
+
+      function refreshIcons() {
+        if (window.lucide && typeof window.lucide.createIcons === 'function') {
+          window.lucide.createIcons();
+        }
+      }
+
+      // =========================================================================
+      // 3. APPLICATION STATE
+      // =========================================================================
+      const state = {
+        activeTab: 'game', // 'game' | 'chips' | 'pnl' | 'owed' | 'alltime'
+        players: readStorage(STORAGE_KEY, INITIAL_PLAYERS, sortPlayersAlphabetically),
+        chipRows: readStorage(CHIPS_STORAGE_KEY, INITIAL_CHIPS, sortChipsAscending),
+        gameHistory: readStorage(HISTORY_STORAGE_KEY, []),
+        settledTransferIds: readStorage(SETTLED_STORAGE_KEY, []),
+        globalPayments: readStorage(GLOBAL_PAYMENTS_KEY, []),
+
+        isEditMode: false,
+        isAddingPlayer: false,
+        newPlayerName: '',
+
+        // Sub-views
+        pnlSubView: 'pnl', // 'pnl' | 'settle'
+        owedSubView: 'settle', // 'settle' | 'balances' | 'log'
+        showSettledPlayers: false,
+        allTimeSortMode: 'alpha', // 'alpha' | 'rank'
+
+        // Active Modal
+        modal: null,
+        rebuyPlayerId: null,
+        selectedStatPlayerKey: null,
+        pendingRestoreData: null,
+        backupError: '',
+        chipModalError: '',
+        paymentModalError: '',
+        paymentPrefill: { from: '', to: '', amount: '', method: 'UPI', note: '' },
+        deletePaymentId: null,
+        lastPaymentUndoId: null,
+
+        // Feedback Toast
+        feedback: { tab: '', message: '' },
+        feedbackTimer: null,
+      };
+
+      function persistAll() {
+        writeStorage(STORAGE_KEY, state.players);
+        writeStorage(CHIPS_STORAGE_KEY, state.chipRows);
+        writeStorage(HISTORY_STORAGE_KEY, state.gameHistory);
+        writeStorage(SETTLED_STORAGE_KEY, state.settledTransferIds);
+        writeStorage(GLOBAL_PAYMENTS_KEY, state.globalPayments);
+      }
+
+      function showFeedback(tab, message, duration = 2800) {
+        if (state.feedbackTimer) clearTimeout(state.feedbackTimer);
+        state.feedback = { tab, message };
+        renderApp();
+        state.feedbackTimer = setTimeout(() => {
+          state.feedback = { tab: '', message: '' };
+          state.lastPaymentUndoId = null;
+          renderApp();
+        }, duration);
+      }
+
+      // =========================================================================
+      // 4. DERIVED CALCULATIONS
+      // =========================================================================
+      function getGameSummary() {
+        let totalPot = 0;
+        let totalInHand = 0;
+        let activePlayers = 0;
+
+        state.players.forEach((p) => {
+          const pot = Number(p.pot) || 0;
+          const inHand = Number(p.inHand) || 0;
+          totalPot += pot;
+          totalInHand += inHand;
+          if (pot > 0 || inHand > 0) activePlayers += 1;
+        });
+
+        totalPot = formatCalcNumber(totalPot);
+        totalInHand = formatCalcNumber(totalInHand);
+        const netDifference = formatCalcNumber(totalInHand - totalPot);
+        const isBalanced = totalPot > 0 && netDifference === 0;
+
+        return { totalPot, totalInHand, netDifference, isBalanced, activePlayers };
+      }
+
+      function getChipSummary() {
+        let grandTotal = 0;
+        let totalChipsCount = 0;
+
+        state.chipRows.forEach((row) => {
+          const val = parseFloat(row.value) || 0;
+          const count = parseFloat(row.chips) || 0;
+          grandTotal += val * count;
+          totalChipsCount += count;
+        });
+
+        return {
+          grandTotal: formatCalcNumber(grandTotal),
+          totalChipsCount: formatCalcNumber(totalChipsCount),
+        };
+      }
+
+      function computeMinimalTransfers(debtorsInput, creditorsInput) {
+        const debtors = debtorsInput
+          .map((d) => ({ name: d.name, remaining: formatCalcNumber(d.amount) }))
+          .filter((d) => d.remaining > 0.005)
+          .sort((a, b) => b.remaining - a.remaining);
+
+        const creditors = creditorsInput
+          .map((c) => ({ name: c.name, remaining: formatCalcNumber(c.amount) }))
+          .filter((c) => c.remaining > 0.005)
+          .sort((a, b) => b.remaining - a.remaining);
+
+        const transfers = [];
+        let i = 0;
+        let j = 0;
+
+        while (i < debtors.length && j < creditors.length) {
+          const debtor = debtors[i];
+          const creditor = creditors[j];
+          const amount = formatCalcNumber(Math.min(debtor.remaining, creditor.remaining));
+
+          if (amount > 0) {
+            transfers.push({
+              id: `${debtor.name.toLowerCase()}__to__${creditor.name.toLowerCase()}__${amount}`,
+              from: debtor.name,
+              to: creditor.name,
+              amount,
+            });
+          }
+
+          debtor.remaining = formatCalcNumber(debtor.remaining - amount);
+          creditor.remaining = formatCalcNumber(creditor.remaining - amount);
+
+          if (debtor.remaining <= 0.005) i += 1;
+          if (creditor.remaining <= 0.005) j += 1;
+        }
+
+        return transfers;
+      }
+
+      function getProfitLoss() {
+        const profits = [];
+        const losses = [];
+        let totalProfit = 0;
+        let totalLoss = 0;
+
+        state.players.forEach((p) => {
+          const potVal = Number(p.pot) || 0;
+          const inHandVal = Number(p.inHand) || 0;
+          const net = formatCalcNumber(inHandVal - potVal);
+
+          if (net > 0) {
+            profits.push({ id: p.id, name: p.name, amount: net });
+            totalProfit += net;
+          } else if (net < 0) {
+            const lossAmt = Math.abs(net);
+            losses.push({ id: p.id, name: p.name, amount: lossAmt });
+            totalLoss += lossAmt;
+          }
+        });
+
+        const transfers = computeMinimalTransfers(losses, profits);
+        const paidCount = transfers.filter((t) => state.settledTransferIds.includes(t.id)).length;
+
+        return {
+          profits,
+          losses,
+          totalProfit: formatCalcNumber(totalProfit),
+          totalLoss: formatCalcNumber(totalLoss),
+          maxRows: Math.max(profits.length, losses.length),
+          transfers,
+          paidCount,
+        };
+      }
+
+      function getCurrentGameEntries() {
+        return state.players
+          .map((p) => {
+            const potVal = Number(p.pot) || 0;
+            const inHandVal = Number(p.inHand) || 0;
+            const net = formatCalcNumber(inHandVal - potVal);
+            return { id: p.id, name: p.name, pot: potVal, inHand: inHandVal, net };
+          })
+          .filter((entry) => entry.pot > 0 || entry.inHand > 0);
+      }
+
+      // Tab 4: All-Time Owed (Net from saved games MINUS recorded settlement payments)
+      function getGlobalOwedStats() {
+        const balanceMap = new Map();
+
+        const ensurePlayer = (name) => {
+          const clean = (name || '').trim();
+          if (!clean) return null;
+          const key = clean.toLowerCase();
+          if (!balanceMap.has(key)) {
+            balanceMap.set(key, {
+              key,
+              name: clean,
+              allTimeNet: 0,
+              settledDelta: 0,
+              balance: 0,
+            });
+          }
+          return balanceMap.get(key);
+        };
+
+        state.players.forEach((p) => ensurePlayer(p.name));
+
+        state.gameHistory.forEach((game) => {
+          (game.entries || []).forEach((entry) => {
+            const rec = ensurePlayer(entry.name);
+            if (!rec) return;
+            const net = Number(entry.net) || 0;
+            rec.allTimeNet = formatCalcNumber(rec.allTimeNet + net);
+            rec.balance = formatCalcNumber(rec.balance + net);
+          });
+        });
+
+        let totalSettledToDate = 0;
+        state.globalPayments.forEach((pmt) => {
+          const amt = Number(pmt.amount) || 0;
+          if (amt <= 0) return;
+          const fromRec = ensurePlayer(pmt.from);
+          const toRec = ensurePlayer(pmt.to);
+          if (!fromRec || !toRec) return;
+
+          totalSettledToDate += amt;
+          fromRec.settledDelta = formatCalcNumber(fromRec.settledDelta + amt);
+          fromRec.balance = formatCalcNumber(fromRec.balance + amt);
+          toRec.settledDelta = formatCalcNumber(toRec.settledDelta - amt);
+          toRec.balance = formatCalcNumber(toRec.balance - amt);
+        });
+
+        const playersList = Array.from(balanceMap.values())
+          .map((p) => ({
+            ...p,
+            balance: Math.abs(p.balance) < 0.01 ? 0 : formatCalcNumber(p.balance),
+          }))
+          .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+
+        const debtors = playersList
+          .filter((p) => p.balance < 0)
+          .map((p) => ({ name: p.name, amount: Math.abs(p.balance) }));
+        const creditors = playersList
+          .filter((p) => p.balance > 0)
+          .map((p) => ({ name: p.name, amount: p.balance }));
+
+        const transfers = computeMinimalTransfers(debtors, creditors);
+        const totalUnsettled = formatCalcNumber(
+          creditors.reduce((acc, c) => acc + c.amount, 0)
+        );
+        const pendingPlayersCount = playersList.filter((p) => p.balance !== 0).length;
+
+        return {
+          playersList,
+          byName: new Map(playersList.map((p) => [p.name.toLowerCase(), p])),
+          transfers,
+          totalUnsettled,
+          totalSettledToDate: formatCalcNumber(totalSettledToDate),
+          creditorsCount: creditors.length,
+          debtorsCount: debtors.length,
+          pendingPlayersCount,
+        };
+      }
+
+      // Tab 5: All-Time Stats
+      function getAllTimeStats() {
+        const map = new Map();
+
+        const ensureRecord = (name) => {
+          const displayName = (name || '').trim();
+          if (!displayName) return null;
+          const key = displayName.toLowerCase();
+          if (!map.has(key)) {
+            map.set(key, {
+              key,
+              name: displayName,
+              profit: 0,
+              loss: 0,
+              gamesPlayed: 0,
+              wins: 0,
+              lossesCount: 0,
+              evenCount: 0,
+              biggestWin: null,
+              biggestLoss: null,
+              recentGames: [],
+            });
+          }
+          return map.get(key);
+        };
+
+        state.players.forEach((p) => ensureRecord(p.name));
+
+        state.gameHistory.forEach((game) => {
+          (game.entries || []).forEach((entry) => {
+            const rec = ensureRecord(entry.name);
+            if (!rec) return;
+            const net = formatCalcNumber(Number(entry.net) || 0);
+
+            if (net > 0) {
+              rec.profit += net;
+              rec.wins += 1;
+              if (!rec.biggestWin || net > rec.biggestWin.amount) {
+                rec.biggestWin = { amount: net, date: game.date || '' };
+              }
+            } else if (net < 0) {
+              const lossAmt = Math.abs(net);
+              rec.loss += lossAmt;
+              rec.lossesCount += 1;
+              if (!rec.biggestLoss || lossAmt > rec.biggestLoss.amount) {
+                rec.biggestLoss = { amount: lossAmt, date: game.date || '' };
+              }
+            } else {
+              rec.evenCount += 1;
+            }
+
+            rec.gamesPlayed += 1;
+            rec.recentGames.push({
+              id: game.id,
+              date: game.date || '',
+              time: game.time || '',
+              net,
+            });
+          });
+        });
+
+        const baseRows = Array.from(map.values()).map((r) => {
+          const profit = formatCalcNumber(r.profit);
+          const loss = formatCalcNumber(r.loss);
+          const diff = formatCalcNumber(profit - loss);
+          const winRate = r.gamesPlayed > 0 ? Math.round((r.wins / r.gamesPlayed) * 100) : 0;
+          return { ...r, profit, loss, diff, winRate };
+        });
+
+        const rankedRows = [...baseRows].sort((a, b) => {
+          if (b.diff !== a.diff) return b.diff - a.diff;
+          return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+        });
+
+        const rows =
+          state.allTimeSortMode === 'rank'
+            ? rankedRows
+            : [...baseRows].sort((a, b) =>
+                a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+              );
+
+        let totalProfit = 0;
+        let totalLoss = 0;
+        rows.forEach((r) => {
+          totalProfit += r.profit;
+          totalLoss += r.loss;
+        });
+
+        const topWinner = rankedRows.length > 0 && rankedRows[0].diff > 0 ? rankedRows[0] : null;
+
+        return {
+          rows,
+          byKey: new Map(rows.map((r) => [r.key, r])),
+          totalProfit: formatCalcNumber(totalProfit),
+          totalLoss: formatCalcNumber(totalLoss),
+          totalDiff: formatCalcNumber(totalProfit - totalLoss),
+          topWinner,
+        };
+      }
+
+      // =========================================================================
+      // 5. WHATSAPP COPY, PDF EXPORTS & BACKUP
+      // =========================================================================
+      function copyOwedForWhatsApp() {
+        const owed = getGlobalOwedStats();
+        const now = new Date();
+        const dateStr = now.toLocaleDateString(undefined, {
+          day: 'numeric',
+          month: 'short',
+          year: 'numeric',
+        });
+
+        let text = `🃏 *Poker Settlement (${dateStr})*\n`;
+        if (owed.transfers.length === 0) {
+          text += `✅ Everyone is completely settled up!`;
+        } else {
+          text += `💰 *Total Unsettled:* ${formatTwoDecimals(owed.totalUnsettled)}\n\n`;
+          text += `*Who Pays Who:*\n`;
+          owed.transfers.forEach((t, idx) => {
+            text += `${idx + 1}. ${t.from} ➡️ ${t.to}: *${formatTwoDecimals(t.amount)}*\n`;
+          });
+          text += `\n_Sent via Poker Tracker Plus_`;
+        }
+
+        try {
+          const textarea = document.createElement('textarea');
+          textarea.value = text;
+          textarea.setAttribute('readonly', '');
+          textarea.style.position = 'fixed';
+          textarea.style.opacity = '0';
+          document.body.appendChild(textarea);
+          textarea.select();
+          document.execCommand('copy');
+          document.body.removeChild(textarea);
+          showFeedback('owed', 'Copied settlement summary for WhatsApp!');
+        } catch (err) {
+          console.error('Copy failed:', err);
+          showFeedback('owed', 'Could not copy to clipboard.');
+        }
+      }
+
+      function getDateStamp() {
+        const now = new Date();
+        const formattedDate = now.toLocaleDateString(undefined, {
+          weekday: 'long',
+          year: 'numeric',
+          month: 'long',
+          day: 'numeric',
+        });
+        const formattedTime = now.toLocaleTimeString(undefined, {
+          hour: '2-digit',
+          minute: '2-digit',
+        });
+        const fileDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+          now.getDate()
+        ).padStart(2, '0')}`;
+        return { dateStamp: `${formattedDate} • ${formattedTime}`, fileDate };
+      }
+
+      function exportGamePDF() {
+        const { dateStamp, fileDate } = getDateStamp();
+        const summary = getGameSummary();
+        const pnl = getProfitLoss();
+
+        try {
+          if (!window.jspdf || !window.jspdf.jsPDF) throw new Error('jsPDF unavailable');
+          const JsPDF = window.jspdf.jsPDF;
+          const doc = new JsPDF({ unit: 'pt', format: 'a4' });
+          const pageWidth = doc.internal.pageSize.getWidth();
+          const pageHeight = doc.internal.pageSize.getHeight();
+          const margin = 40;
+          const contentWidth = pageWidth - margin * 2;
+          let y = 44;
+
+          const ensureSpace = (needed) => {
+            if (y + needed > pageHeight - 40) {
+              doc.addPage();
+              y = 44;
+            }
+          };
+
+          // Header
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(18);
+          doc.setTextColor(15, 23, 42);
+          doc.text('Poker Game Report', margin, y);
+
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(10);
+          doc.setTextColor(100, 116, 139);
+          doc.text(`Date: ${dateStamp}`, margin, y + 16);
+
+          doc.setDrawColor(203, 213, 225);
+          doc.setLineWidth(1);
+          doc.line(margin, y + 26, pageWidth - margin, y + 26);
+          y += 46;
+
+          // 1. Game Sheet
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(13);
+          doc.setTextColor(15, 23, 42);
+          doc.text('1. Game Sheet', margin, y);
+          y += 12;
+
+          const colNameW = contentWidth * 0.4;
+          const colPotW = contentWidth * 0.2;
+          const colInHandW = contentWidth * 0.2;
+          const rowH = 22;
+
+          doc.setFillColor(30, 41, 59);
+          doc.rect(margin, y, contentWidth, rowH, 'F');
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(10);
+          doc.setTextColor(255, 255, 255);
+          doc.text('Name', margin + 8, y + 14.5);
+          doc.text('Pot', margin + colNameW + colPotW - 8, y + 14.5, { align: 'right' });
+          doc.text('In Hand', margin + colNameW + colPotW + colInHandW - 8, y + 14.5, { align: 'right' });
+          doc.text('Total', margin + contentWidth - 8, y + 14.5, { align: 'right' });
+          y += rowH;
+
+          state.players.forEach((player, idx) => {
+            ensureSpace(rowH + 6);
+            const potVal = Number(player.pot) || 0;
+            const inHandVal = Number(player.inHand) || 0;
+            const totalVal = formatCalcNumber(inHandVal - potVal);
+
+            if (totalVal > 0) doc.setFillColor(236, 253, 245);
+            else if (totalVal < 0) doc.setFillColor(254, 242, 242);
+            else doc.setFillColor(idx % 2 === 0 ? 255 : 248, idx % 2 === 0 ? 255 : 250, idx % 2 === 0 ? 255 : 252);
+
+            doc.rect(margin, y, contentWidth, rowH, 'F');
+            doc.setDrawColor(226, 232, 240);
+            doc.rect(margin, y, contentWidth, rowH, 'S');
+
+            doc.setFont('helvetica', 'normal');
+            doc.setTextColor(15, 23, 42);
+            doc.text(String(player.name || ''), margin + 8, y + 14.5);
+            doc.text(String(potVal), margin + colNameW + colPotW - 8, y + 14.5, { align: 'right' });
+            doc.text(String(inHandVal), margin + colNameW + colPotW + colInHandW - 8, y + 14.5, { align: 'right' });
+
+            doc.setFont('helvetica', 'bold');
+            if (totalVal > 0) doc.setTextColor(5, 150, 105);
+            else if (totalVal < 0) doc.setTextColor(220, 38, 38);
+            else doc.setTextColor(71, 85, 105);
+            doc.text(totalVal > 0 ? `+${totalVal}` : String(totalVal), margin + contentWidth - 8, y + 14.5, { align: 'right' });
+            y += rowH;
+          });
+
+          // Totals Row
+          ensureSpace(rowH + 16);
+          doc.setFillColor(241, 245, 249);
+          doc.rect(margin, y, contentWidth, rowH, 'F');
+          doc.setDrawColor(148, 163, 184);
+          doc.rect(margin, y, contentWidth, rowH, 'S');
+          doc.setFont('helvetica', 'bold');
+          doc.setTextColor(15, 23, 42);
+          doc.text('Totals', margin + 8, y + 14.5);
+          doc.text(String(summary.totalPot), margin + colNameW + colPotW - 8, y + 14.5, { align: 'right' });
+          doc.text(String(summary.totalInHand), margin + colNameW + colPotW + colInHandW - 8, y + 14.5, { align: 'right' });
+          doc.setTextColor(
+            summary.netDifference === 0 ? 5 : 180,
+            summary.netDifference === 0 ? 150 : 83,
+            summary.netDifference === 0 ? 105 : 9
+          );
+          doc.text(
+            summary.netDifference > 0 ? `+${summary.netDifference}` : String(summary.netDifference),
+            margin + contentWidth - 8,
+            y + 14.5,
+            { align: 'right' }
+          );
+          y += rowH + 28;
+
+          // 2. Profit & Loss Summary (no total rows under P&L)
+          ensureSpace(70);
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(13);
+          doc.setTextColor(15, 23, 42);
+          doc.text('2. Profit & Loss Summary', margin, y);
+          y += 12;
+
+          const gap = 14;
+          const halfW = (contentWidth - gap) / 2;
+          const leftX = margin;
+          const rightX = margin + halfW + gap;
+
+          doc.setFillColor(147, 178, 224);
+          doc.rect(leftX, y, halfW, rowH, 'F');
+          doc.rect(rightX, y, halfW, rowH, 'F');
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(10);
+          doc.setTextColor(15, 23, 42);
+          doc.text('Name', leftX + 8, y + 14.5);
+          doc.text('Profit', leftX + halfW - 8, y + 14.5, { align: 'right' });
+          doc.text('Name', rightX + 8, y + 14.5);
+          doc.text('Loss', rightX + halfW - 8, y + 14.5, { align: 'right' });
+          y += rowH;
+
+          const rowCount = Math.max(pnl.maxRows, 1);
+          for (let i = 0; i < rowCount; i++) {
+            ensureSpace(rowH + 6);
+            const profitItem = pnl.profits[i];
+            const lossItem = pnl.losses[i];
+
+            doc.setFillColor(255, 255, 255);
+            doc.rect(leftX, y, halfW, rowH, 'F');
+            doc.setDrawColor(226, 232, 240);
+            doc.rect(leftX, y, halfW, rowH, 'S');
+            if (profitItem) {
+              doc.setFont('helvetica', 'normal');
+              doc.setTextColor(15, 23, 42);
+              doc.text(profitItem.name, leftX + 8, y + 14.5);
+              doc.setFont('helvetica', 'bold');
+              doc.setTextColor(5, 150, 105);
+              doc.text(formatTwoDecimals(profitItem.amount), leftX + halfW - 8, y + 14.5, { align: 'right' });
+            }
+
+            doc.setFillColor(255, 255, 255);
+            doc.rect(rightX, y, halfW, rowH, 'F');
+            doc.setDrawColor(226, 232, 240);
+            doc.rect(rightX, y, halfW, rowH, 'S');
+            if (lossItem) {
+              doc.setFont('helvetica', 'normal');
+              doc.setTextColor(15, 23, 42);
+              doc.text(lossItem.name, rightX + 8, y + 14.5);
+              doc.setFont('helvetica', 'bold');
+              doc.setTextColor(220, 38, 38);
+              doc.text(formatTwoDecimals(lossItem.amount), rightX + halfW - 8, y + 14.5, { align: 'right' });
+            }
+            y += rowH;
+          }
+
+          doc.save(`Poker-Report-${fileDate}.pdf`);
+          showFeedback('pnl', `Exported Poker-Report-${fileDate}.pdf`);
+        } catch (err) {
+          console.error('jsPDF fallback to print:', err);
+          renderPrintView('game', dateStamp);
+          setTimeout(() => window.print(), 120);
+        }
+      }
+
+      function exportAllTimePDF() {
+        const { dateStamp, fileDate } = getDateStamp();
+        const stats = getAllTimeStats();
+
+        try {
+          if (!window.jspdf || !window.jspdf.jsPDF) throw new Error('jsPDF unavailable');
+          const JsPDF = window.jspdf.jsPDF;
+          const doc = new JsPDF({ unit: 'pt', format: 'a4' });
+          const pageWidth = doc.internal.pageSize.getWidth();
+          const pageHeight = doc.internal.pageSize.getHeight();
+          const margin = 40;
+          const contentWidth = pageWidth - margin * 2;
+          let y = 44;
+
+          const ensureSpace = (needed) => {
+            if (y + needed > pageHeight - 40) {
+              doc.addPage();
+              y = 44;
+            }
+          };
+
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(18);
+          doc.setTextColor(15, 23, 42);
+          doc.text('Poker All-Time Report', margin, y);
+
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(10);
+          doc.setTextColor(100, 116, 139);
+          doc.text(`Date: ${dateStamp}   •   Games Recorded: ${state.gameHistory.length}`, margin, y + 16);
+
+          doc.setDrawColor(203, 213, 225);
+          doc.setLineWidth(1);
+          doc.line(margin, y + 26, pageWidth - margin, y + 26);
+          y += 46;
+
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(13);
+          doc.setTextColor(15, 23, 42);
+          doc.text(
+            state.allTimeSortMode === 'rank' ? 'All-Time Leaderboard (Ranked)' : 'All-Time Profit & Loss',
+            margin,
+            y
+          );
+          y += 12;
+
+          const colNameW = contentWidth * 0.4;
+          const colProfitW = contentWidth * 0.2;
+          const colLossW = contentWidth * 0.2;
+          const rowH = 22;
+
+          doc.setFillColor(30, 41, 59);
+          doc.rect(margin, y, contentWidth, rowH, 'F');
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(10);
+          doc.setTextColor(255, 255, 255);
+          doc.text('Name', margin + 8, y + 14.5);
+          doc.text('Profit', margin + colNameW + colProfitW - 8, y + 14.5, { align: 'right' });
+          doc.text('Loss', margin + colNameW + colProfitW + colLossW - 8, y + 14.5, { align: 'right' });
+          doc.text('Diff', margin + contentWidth - 8, y + 14.5, { align: 'right' });
+          y += rowH;
+
+          stats.rows.forEach((row, idx) => {
+            ensureSpace(rowH + 6);
+            if (row.diff > 0) doc.setFillColor(236, 253, 245);
+            else if (row.diff < 0) doc.setFillColor(254, 242, 242);
+            else doc.setFillColor(idx % 2 === 0 ? 255 : 248, idx % 2 === 0 ? 255 : 250, idx % 2 === 0 ? 255 : 252);
+
+            doc.rect(margin, y, contentWidth, rowH, 'F');
+            doc.setDrawColor(226, 232, 240);
+            doc.rect(margin, y, contentWidth, rowH, 'S');
+
+            doc.setFont('helvetica', 'normal');
+            doc.setTextColor(15, 23, 42);
+            const label = state.allTimeSortMode === 'rank' ? `#${idx + 1} ${row.name}` : row.name;
+            doc.text(String(label || ''), margin + 8, y + 14.5);
+
+            doc.setFont('helvetica', 'bold');
+            doc.setTextColor(5, 150, 105);
+            doc.text(String(row.profit), margin + colNameW + colProfitW - 8, y + 14.5, { align: 'right' });
+
+            doc.setTextColor(220, 38, 38);
+            doc.text(String(row.loss), margin + colNameW + colProfitW + colLossW - 8, y + 14.5, { align: 'right' });
+
+            if (row.diff > 0) doc.setTextColor(5, 150, 105);
+            else if (row.diff < 0) doc.setTextColor(220, 38, 38);
+            else doc.setTextColor(71, 85, 105);
+            doc.text(row.diff > 0 ? `+${row.diff}` : String(row.diff), margin + contentWidth - 8, y + 14.5, { align: 'right' });
+            y += rowH;
+          });
+
+          ensureSpace(rowH + 16);
+          doc.setFillColor(241, 245, 249);
+          doc.rect(margin, y, contentWidth, rowH, 'F');
+          doc.setDrawColor(148, 163, 184);
+          doc.rect(margin, y, contentWidth, rowH, 'S');
+          doc.setFont('helvetica', 'bold');
+          doc.setTextColor(15, 23, 42);
+          doc.text('Totals', margin + 8, y + 14.5);
+          doc.setTextColor(5, 150, 105);
+          doc.text(String(stats.totalProfit), margin + colNameW + colProfitW - 8, y + 14.5, { align: 'right' });
+          doc.setTextColor(220, 38, 38);
+          doc.text(String(stats.totalLoss), margin + colNameW + colProfitW + colLossW - 8, y + 14.5, { align: 'right' });
+          if (stats.totalDiff > 0) doc.setTextColor(5, 150, 105);
+          else if (stats.totalDiff < 0) doc.setTextColor(220, 38, 38);
+          else doc.setTextColor(71, 85, 105);
+          doc.text(
+            stats.totalDiff > 0 ? `+${stats.totalDiff}` : String(stats.totalDiff),
+            margin + contentWidth - 8,
+            y + 14.5,
+            { align: 'right' }
+          );
+
+          doc.save(`Poker-AllTime-Report-${fileDate}.pdf`);
+          showFeedback('alltime', `Exported Poker-AllTime-Report-${fileDate}.pdf`);
+        } catch (err) {
+          console.error('All-Time jsPDF fallback to print:', err);
+          renderPrintView('alltime', dateStamp);
+          setTimeout(() => window.print(), 120);
+        }
+      }
+
+      function renderPrintView(mode, dateStamp) {
+        const printRoot = document.getElementById('print-root');
+        if (!printRoot) return;
+
+        if (mode === 'alltime') {
+          const stats = getAllTimeStats();
+          printRoot.innerHTML = `
+            <div class="border-b border-slate-300 pb-3 mb-6">
+              <h1 class="text-2xl font-bold text-slate-900">Poker All-Time Report</h1>
+              <p class="text-xs text-slate-600 mt-1">Date: ${escapeHtml(dateStamp)} • Games Recorded: ${state.gameHistory.length}</p>
+            </div>
+            <h2 class="text-base font-bold text-slate-900 mb-2">All-Time Profit &amp; Loss</h2>
+            <table class="w-full border-collapse text-sm">
+              <thead>
+                <tr class="bg-slate-800 text-white">
+                  <th class="text-left px-3 py-2 border border-slate-700">Name</th>
+                  <th class="text-right px-3 py-2 border border-slate-700">Profit</th>
+                  <th class="text-right px-3 py-2 border border-slate-700">Loss</th>
+                  <th class="text-right px-3 py-2 border border-slate-700">Diff</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${stats.rows
+                  .map(
+                    (row, idx) => `
+                  <tr class="border-b border-slate-200">
+                    <td class="px-3 py-1.5 border border-slate-200">${escapeHtml(
+                      state.allTimeSortMode === 'rank' ? `#${idx + 1} ${row.name}` : row.name
+                    )}</td>
+                    <td class="px-3 py-1.5 text-right font-mono font-bold text-emerald-700 border border-slate-200">${row.profit}</td>
+                    <td class="px-3 py-1.5 text-right font-mono font-bold text-rose-700 border border-slate-200">${row.loss}</td>
+                    <td class="px-3 py-1.5 text-right font-mono font-bold border border-slate-200 ${
+                      row.diff > 0 ? 'text-emerald-700' : row.diff < 0 ? 'text-rose-700' : 'text-slate-600'
+                    }">${row.diff > 0 ? `+${row.diff}` : row.diff}</td>
+                  </tr>`
+                  )
+                  .join('')}
+                <tr class="bg-slate-100 font-bold">
+                  <td class="px-3 py-2 border border-slate-300">Totals</td>
+                  <td class="px-3 py-2 text-right font-mono text-emerald-700 border border-slate-300">${stats.totalProfit}</td>
+                  <td class="px-3 py-2 text-right font-mono text-rose-700 border border-slate-300">${stats.totalLoss}</td>
+                  <td class="px-3 py-2 text-right font-mono border border-slate-300">${
+                    stats.totalDiff > 0 ? `+${stats.totalDiff}` : stats.totalDiff
+                  }</td>
+                </tr>
+              </tbody>
+            </table>`;
+          return;
+        }
+
+        const summary = getGameSummary();
+        const pnl = getProfitLoss();
+        printRoot.innerHTML = `
+          <div class="border-b border-slate-300 pb-3 mb-6">
+            <h1 class="text-2xl font-bold text-slate-900">Poker Game Report</h1>
+            <p class="text-xs text-slate-600 mt-1">Date: ${escapeHtml(dateStamp)}</p>
+          </div>
+          <h2 class="text-base font-bold text-slate-900 mb-2">1. Game Sheet</h2>
+          <table class="w-full border-collapse text-sm mb-8">
+            <thead>
+              <tr class="bg-slate-800 text-white">
+                <th class="text-left px-3 py-2 border border-slate-700">Name</th>
+                <th class="text-right px-3 py-2 border border-slate-700">Pot</th>
+                <th class="text-right px-3 py-2 border border-slate-700">In Hand</th>
+                <th class="text-right px-3 py-2 border border-slate-700">Total</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${state.players
+                .map((p) => {
+                  const potVal = Number(p.pot) || 0;
+                  const inHandVal = Number(p.inHand) || 0;
+                  const tot = formatCalcNumber(inHandVal - potVal);
+                  return `
+                    <tr class="border-b border-slate-200">
+                      <td class="px-3 py-1.5 border border-slate-200">${escapeHtml(p.name)}</td>
+                      <td class="px-3 py-1.5 text-right font-mono border border-slate-200">${potVal}</td>
+                      <td class="px-3 py-1.5 text-right font-mono border border-slate-200">${inHandVal}</td>
+                      <td class="px-3 py-1.5 text-right font-mono font-bold border border-slate-200 ${
+                        tot > 0 ? 'text-emerald-700' : tot < 0 ? 'text-rose-700' : 'text-slate-600'
+                      }">${tot > 0 ? `+${tot}` : tot}</td>
+                    </tr>`;
+                })
+                .join('')}
+              <tr class="bg-slate-100 font-bold">
+                <td class="px-3 py-2 border border-slate-300">Totals</td>
+                <td class="px-3 py-2 text-right font-mono border border-slate-300">${summary.totalPot}</td>
+                <td class="px-3 py-2 text-right font-mono border border-slate-300">${summary.totalInHand}</td>
+                <td class="px-3 py-2 text-right font-mono border border-slate-300">${
+                  summary.netDifference > 0 ? `+${summary.netDifference}` : summary.netDifference
+                }</td>
+              </tr>
+            </tbody>
+          </table>
+          <h2 class="text-base font-bold text-slate-900 mb-2">2. Profit &amp; Loss Summary</h2>
+          <div class="grid grid-cols-2 gap-4">
+            <table class="w-full border-collapse text-sm">
+              <thead>
+                <tr class="bg-[#8ea9db] text-slate-950">
+                  <th class="text-left px-3 py-2 border border-slate-300">Name</th>
+                  <th class="text-right px-3 py-2 border border-slate-300">Profit</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${pnl.profits
+                  .map(
+                    (item) => `
+                  <tr>
+                    <td class="px-3 py-1.5 border border-slate-200">${escapeHtml(item.name)}</td>
+                    <td class="px-3 py-1.5 text-right font-mono font-bold text-emerald-700 border border-slate-200">${formatTwoDecimals(item.amount)}</td>
+                  </tr>`
+                  )
+                  .join('')}
+              </tbody>
+            </table>
+            <table class="w-full border-collapse text-sm">
+              <thead>
+                <tr class="bg-[#8ea9db] text-slate-950">
+                  <th class="text-left px-3 py-2 border border-slate-300">Name</th>
+                  <th class="text-right px-3 py-2 border border-slate-300">Loss</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${pnl.losses
+                  .map(
+                    (item) => `
+                  <tr>
+                    <td class="px-3 py-1.5 border border-slate-200">${escapeHtml(item.name)}</td>
+                    <td class="px-3 py-1.5 text-right font-mono font-bold text-rose-700 border border-slate-200">${formatTwoDecimals(item.amount)}</td>
+                  </tr>`
+                  )
+                  .join('')}
+              </tbody>
+            </table>
+          </div>`;
+      }
+
+      function exportBackupJSON() {
+        try {
+          const { fileDate } = getDateStamp();
+          const payload = {
+            app: 'PokerTrackerPlus',
+            version: 2,
+            exportedAt: new Date().toISOString(),
+            players: state.players,
+            chipRows: state.chipRows,
+            gameHistory: state.gameHistory,
+            globalPayments: state.globalPayments,
+          };
+          const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = `poker-tracker-backup-${fileDate}.json`;
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+          URL.revokeObjectURL(url);
+          state.backupError = '';
+          showFeedback('alltime', `Saved backup: poker-tracker-backup-${fileDate}.json`);
+        } catch (err) {
+          console.error('Backup export failed:', err);
+          state.backupError = 'Could not create backup file.';
+          renderModals();
+        }
+      }
+
+      // =========================================================================
+      // 6. RENDERING: HEADER, MAIN, NAV, MODALS
+      // =========================================================================
+      function renderFeedbackBanner(tab) {
+        if (state.feedback.tab !== tab || !state.feedback.message) return '';
+        const undoBtn =
+          tab === 'owed' && state.lastPaymentUndoId
+            ? `<button type="button" data-action="undo-last-payment" class="ml-2 px-2 py-0.5 rounded-md bg-emerald-500/25 hover:bg-emerald-500/40 text-white text-[11px] font-bold border border-emerald-400/40">Undo</button>`
+            : '';
+        return `<div class="shrink-0 px-4 py-2 bg-emerald-500/15 border-t border-emerald-500/30 text-emerald-300 text-xs font-semibold flex items-center justify-center gap-1.5">${icon('check-circle-2', 14)}<span class="truncate">${escapeHtml(state.feedback.message)}</span>${undoBtn}</div>`;
+      }
+
+      function renderHeader() {
+        const header = document.getElementById('app-header');
+        const pnl = getProfitLoss();
+        const owed = getGlobalOwedStats();
+
+        let iconName = 'spade';
+        let title = 'Poker Tracker';
+        let subtitle = `${state.players.length} Players • Auto-saved`;
+        let actionsHtml = '';
+
+        if (state.activeTab === 'game') {
+          iconName = 'spade';
+          title = 'Poker Tracker';
+          subtitle = `${state.players.length} Players • Auto-saved`;
+          actionsHtml = `
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button type="button" data-action="toggle-add-player" class="p-2 rounded-lg bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 border border-emerald-500/35 transition-colors" title="Add Player">
+                ${icon('plus', 15)}
+              </button>
+              <button type="button" data-action="toggle-edit-mode" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-all flex items-center gap-1 ${
+                state.isEditMode
+                  ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
+                  : 'bg-[#161f2c] text-slate-300 border-white/10 hover:bg-white/10'
+              }">
+                ${icon(state.isEditMode ? 'check' : 'pencil', 13)}
+                <span>${state.isEditMode ? 'Done' : 'Edit'}</span>
+              </button>
+              <button type="button" data-action="open-reset-modal" class="p-2 rounded-lg bg-[#161f2c] text-slate-400 hover:text-amber-400 hover:bg-white/10 border border-white/10 transition-colors" title="Reset Game">
+                ${icon('rotate-ccw', 15)}
+              </button>
+            </div>`;
+        } else if (state.activeTab === 'chips') {
+          iconName = 'coins';
+          title = 'Chip Calculator';
+          subtitle = `${state.chipRows.length} Locked Values • Auto-saved`;
+          actionsHtml = `
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button type="button" data-action="open-add-chip-modal" class="p-2 rounded-lg bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 border border-emerald-500/35 transition-colors" title="Add Chip Value">
+                ${icon('plus', 15)}
+              </button>
+              <button type="button" data-action="toggle-edit-mode" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-all flex items-center gap-1 ${
+                state.isEditMode
+                  ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
+                  : 'bg-[#161f2c] text-slate-300 border-white/10 hover:bg-white/10'
+              }">
+                ${icon(state.isEditMode ? 'check' : 'pencil', 13)}
+                <span>${state.isEditMode ? 'Done' : 'Edit'}</span>
+              </button>
+              <button type="button" data-action="clear-chip-counts" class="p-2 rounded-lg bg-[#161f2c] text-slate-400 hover:text-amber-400 hover:bg-white/10 border border-white/10 transition-colors" title="Clear Chip Counts">
+                ${icon('rotate-ccw', 15)}
+              </button>
+            </div>`;
+        } else if (state.activeTab === 'pnl') {
+          iconName = 'trending-up';
+          title = 'Profit & Loss';
+          subtitle = `${pnl.profits.length} Profit • ${pnl.losses.length} Loss`;
+          actionsHtml = `
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button type="button" data-action="export-game-pdf" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-colors flex items-center gap-1.5 shadow-sm">
+                ${icon('file-down', 14)}
+                <span>Export PDF</span>
+              </button>
+            </div>`;
+        } else if (state.activeTab === 'owed') {
+          iconName = 'hand-coins';
+          title = 'All-Time Owed';
+          subtitle =
+            owed.pendingPlayersCount === 0
+              ? 'All players settled'
+              : `${owed.transfers.length} Pending • ${state.globalPayments.length} Logged`;
+          actionsHtml = `
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button type="button" data-action="copy-owed-whatsapp" class="px-2.5 py-1.5 rounded-lg bg-[#161f2c] hover:bg-white/10 text-emerald-300 border border-emerald-500/30 text-xs font-bold transition-colors flex items-center gap-1" title="Copy for WhatsApp">
+                ${icon('share-2', 13)}<span>WhatsApp</span>
+              </button>
+              <button type="button" data-action="open-record-payment" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-colors flex items-center gap-1 shadow-sm">
+                ${icon('plus', 14)}<span>Log</span>
+              </button>
+            </div>`;
+        } else {
+          iconName = 'trophy';
+          title = 'All-Time Stats';
+          subtitle = `${state.gameHistory.length} ${state.gameHistory.length === 1 ? 'Game' : 'Games'} • Tap player for stats`;
+          actionsHtml = `
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button type="button" data-action="toggle-alltime-sort" class="px-2 py-1.5 rounded-lg text-xs font-semibold border transition-colors flex items-center gap-1 ${
+                state.allTimeSortMode === 'rank'
+                  ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                  : 'bg-[#161f2c] text-slate-300 border-white/10 hover:bg-white/10'
+              }" title="Toggle A-Z or Rank">
+                ${icon('arrow-up-down', 13)}
+                <span>${state.allTimeSortMode === 'rank' ? 'Rank' : 'A–Z'}</span>
+              </button>
+              <button type="button" data-action="open-backup-modal" class="p-2 rounded-lg bg-[#161f2c] text-slate-300 hover:text-emerald-300 hover:bg-white/10 border border-white/10 transition-colors" title="Backup & Restore">
+                ${icon('hard-drive', 15)}
+              </button>
+              <button type="button" data-action="open-history-log" class="p-2 rounded-lg bg-[#161f2c] text-slate-300 hover:bg-white/10 border border-white/10 transition-colors relative" title="Saved Games Log">
+                ${icon('history', 15)}
+                ${
+                  state.gameHistory.length > 0
+                    ? `<span class="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-emerald-600 text-[9px] font-bold text-white flex items-center justify-center">${state.gameHistory.length}</span>`
+                    : ''
+                }
+              </button>
+              <button type="button" data-action="open-clear-history" ${
+                state.gameHistory.length === 0 ? 'disabled' : ''
+              } class="p-2 rounded-lg bg-[#161f2c] text-slate-400 hover:text-rose-400 hover:bg-white/10 disabled:opacity-40 border border-white/10 transition-colors" title="Clear All-Time Stats">
+                ${icon('rotate-ccw', 15)}
+              </button>
+            </div>`;
+        }
+
+        header.innerHTML = `
+          <div class="flex items-center gap-2.5 min-w-0">
+            <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-500/25 to-emerald-700/10 border border-emerald-500/40 flex items-center justify-center shadow-inner shrink-0 text-emerald-400">
+              ${icon(iconName, 18)}
+            </div>
+            <div class="min-w-0">
+              <h1 class="text-base font-extrabold tracking-tight text-white leading-none truncate">${title}</h1>
+              <p class="text-[11px] text-slate-400 mt-0.5 truncate">${subtitle}</p>
+            </div>
+          </div>
+          ${actionsHtml}
+        `;
+      }
+
+      function renderMain() {
+        const main = document.getElementById('app-main');
+
+        // =====================================================================
+        // TAB 1: GAME SHEET (Upgraded UI + Total Pot Hero Banner)
+        // =====================================================================
+        if (state.activeTab === 'game') {
+          const summary = getGameSummary();
+          const statusPill = summary.isBalanced
+            ? `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/35 text-[11px] font-bold">${icon('check-circle-2', 12)}Balanced</span>`
+            : summary.totalPot === 0 && summary.totalInHand === 0
+            ? `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/5 text-slate-400 border border-white/10 text-[11px] font-semibold">Ready to play</span>`
+            : `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-300 border border-amber-400/35 text-[11px] font-bold">${icon('alert-circle', 12)}${
+                summary.netDifference > 0
+                  ? `Over +${summary.netDifference}`
+                  : `Short ${Math.abs(summary.netDifference)}`
+              }</span>`;
+
+          const addPlayerFormHtml = state.isAddingPlayer
+            ? `
+              <div class="p-3 bg-[#0e141c] border-b border-white/10">
+                <form id="add-player-form" class="flex items-center gap-2 bg-[#161f2c] p-1.5 rounded-xl border border-emerald-500/40">
+                  <input id="new-player-input" type="text" value="${escapeHtml(state.newPlayerName)}" placeholder="Enter player name..." class="flex-1 bg-transparent px-2.5 py-1.5 text-sm text-white placeholder:text-slate-500 focus:outline-none" />
+                  <button type="submit" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-colors">Add</button>
+                  <button type="button" data-action="cancel-add-player" class="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10">${icon('x', 16)}</button>
+                </form>
+              </div>`
+            : '';
+
+          const rowsHtml =
+            state.players.length === 0
+              ? `<div class="py-14 px-4 text-center text-slate-500 text-sm">No players yet. Tap <strong class="text-slate-300">+</strong> above to add a player.</div>`
+              : state.players
+                  .map((player) => {
+                    const potVal = Number(player.pot) || 0;
+                    const inHandVal = Number(player.inHand) || 0;
+                    const total = formatCalcNumber(inHandVal - potVal);
+
+                    let rowBg = 'bg-[#0c1118]';
+                    let totalColor = 'text-slate-400';
+                    let formattedTotal = '0';
+                    if (total > 0) {
+                      rowBg = 'bg-emerald-950/35';
+                      totalColor = 'text-emerald-400';
+                      formattedTotal = `+${total}`;
+                    } else if (total < 0) {
+                      rowBg = 'bg-rose-950/35';
+                      totalColor = 'text-rose-400';
+                      formattedTotal = `${total}`;
+                    }
+
+                    return `
+                      <div class="grid grid-cols-12 items-center transition-colors ${rowBg}" data-player-row="${escapeHtml(player.id)}">
+                        <div class="col-span-4 px-2.5 py-2.5 border-r border-white/5 flex items-center gap-1.5 min-w-0">
+                          ${
+                            state.isEditMode
+                              ? `<button type="button" data-action="delete-player" data-id="${escapeHtml(player.id)}" class="p-1 rounded-md bg-rose-500/20 text-rose-400 hover:bg-rose-500/30 shrink-0">${icon('trash-2', 13)}</button>
+                                 <input type="text" data-input="player-name" data-id="${escapeHtml(player.id)}" value="${escapeHtml(player.name)}" class="w-full bg-black/40 border border-white/20 rounded-md px-1.5 py-1 text-sm text-white focus:outline-none focus:border-emerald-400" />`
+                              : `<span class="text-sm font-semibold text-slate-100 truncate">${escapeHtml(player.name)}</span>`
+                          }
+                        </div>
+
+                        <div class="col-span-3 px-1.5 py-1.5 border-r border-white/5 flex items-center justify-end gap-1">
+                          <button type="button" data-action="open-rebuy" data-id="${escapeHtml(player.id)}" class="w-6 h-6 rounded-md bg-[#161f2c] hover:bg-emerald-500/30 text-slate-400 hover:text-emerald-300 border border-white/10 flex items-center justify-center shrink-0 active:scale-90" title="Add Re-buy">
+                            ${icon('plus', 12)}
+                          </button>
+                          <input type="number" inputMode="decimal" step="any" data-input="player-pot" data-id="${escapeHtml(player.id)}" value="${player.pot === '' ? '' : potVal}" class="w-full bg-transparent text-right text-sm font-mono tabular-nums font-semibold text-slate-100 py-1 px-1 rounded focus:bg-black/40 focus:outline-none focus:ring-1 focus:ring-emerald-500/60" />
+                        </div>
+
+                        <div class="col-span-3 px-1.5 py-1.5 border-r border-white/5">
+                          <input type="number" inputMode="decimal" step="any" data-input="player-inhand" data-id="${escapeHtml(player.id)}" value="${player.inHand === '' ? '' : inHandVal}" class="w-full bg-transparent text-right text-sm font-mono tabular-nums font-semibold text-slate-100 py-1 px-1 rounded focus:bg-black/40 focus:outline-none focus:ring-1 focus:ring-emerald-500/60" />
+                        </div>
+
+                        <div class="col-span-2 px-2 py-2.5 text-right font-mono tabular-nums text-sm font-extrabold ${totalColor}" data-player-total="${escapeHtml(player.id)}">
+                          ${formattedTotal}
+                        </div>
+                      </div>`;
+                  })
+                  .join('');
+
+          main.innerHTML = `
+            <!-- Total Pot Hero Banner -->
+            <div class="shrink-0 p-3 pb-2 bg-[#090d12]">
+              <div class="rounded-2xl bg-gradient-to-br from-[#12261e] via-[#111822] to-[#111822] border border-emerald-500/30 p-3.5 shadow-lg flex items-center justify-between gap-3">
+                <div>
+                  <div class="text-[11px] font-bold uppercase tracking-wider text-emerald-400/90 flex items-center gap-1.5">
+                    ${icon('wallet', 12)}<span>Total Pot</span>
+                  </div>
+                  <div id="hero-total-pot" class="text-3xl font-mono tabular-nums font-extrabold text-white tracking-tight mt-0.5 leading-none">${summary.totalPot}</div>
+                  <div id="hero-active-players" class="text-[11px] text-slate-400 mt-1">${summary.activePlayers} active • In Hand: <span class="text-slate-200 font-mono font-semibold">${summary.totalInHand}</span></div>
+                </div>
+                <div id="hero-balance-pill" class="shrink-0">${statusPill}</div>
+              </div>
+            </div>
+
+            <!-- Table Header -->
+            <div class="shrink-0 grid grid-cols-12 bg-[#111822] border-y border-white/10 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              <div class="col-span-4 px-3 py-2 border-r border-white/5">Name</div>
+              <div class="col-span-3 px-2 py-2 text-right border-r border-white/5">Pot</div>
+              <div class="col-span-3 px-2 py-2 text-right border-r border-white/5">In Hand</div>
+              <div class="col-span-2 px-2 py-2 text-right">Total</div>
+            </div>
+
+            <!-- Scrollable Player Rows -->
+            <div class="flex-1 overflow-y-auto overscroll-contain scroll-smooth-touch">
+              ${addPlayerFormHtml}
+              <div class="divide-y divide-white/5">${rowsHtml}</div>
+              ${
+                !state.isAddingPlayer
+                  ? `<div class="p-3">
+                       <button type="button" data-action="toggle-add-player" class="w-full py-2.5 rounded-xl border border-dashed border-white/15 hover:border-emerald-500/50 bg-[#111822] hover:bg-[#161f2c] text-slate-300 hover:text-emerald-300 text-xs font-bold transition-all flex items-center justify-center gap-1.5">
+                         ${icon('plus', 15)}<span>Add Player</span>
+                       </button>
+                     </div>`
+                  : ''
+              }
+            </div>
+
+            <!-- Docked Totals Footer -->
+            <div class="shrink-0 border-t border-white/15 bg-[#111822]">
+              <div class="grid grid-cols-12 items-center text-sm font-bold">
+                <div class="col-span-4 px-3 py-2.5 border-r border-white/5 text-xs uppercase tracking-wider text-slate-400">Totals</div>
+                <div id="footer-total-pot" class="col-span-3 px-2 py-2.5 text-right font-mono tabular-nums text-slate-100 border-r border-white/5">${summary.totalPot}</div>
+                <div id="footer-total-inhand" class="col-span-3 px-2 py-2.5 text-right font-mono tabular-nums text-slate-100 border-r border-white/5">${summary.totalInHand}</div>
+                <div id="footer-net-diff" class="col-span-2 px-2 py-2.5 text-right font-mono tabular-nums ${
+                  summary.netDifference === 0 ? 'text-emerald-400' : 'text-amber-400'
+                }">${summary.netDifference > 0 ? `+${summary.netDifference}` : summary.netDifference}</div>
+              </div>
+            </div>
+          `;
+          return;
+        }
+
+        // =====================================================================
+        // TAB 2: CHIP CALCULATOR (Locked Value Row + Add Chip Value Modal)
+        // =====================================================================
+        if (state.activeTab === 'chips') {
+          const chipSummary = getChipSummary();
+
+          const chipRowsHtml =
+            state.chipRows.length === 0
+              ? `<div class="py-14 px-4 text-center text-slate-500 text-sm">No chip values yet. Tap <strong class="text-slate-300">+ Add Chip Value</strong> below.</div>`
+              : state.chipRows
+                  .map((row) => {
+                    const valNum = parseFloat(row.value) || 0;
+                    const chipsNum = parseFloat(row.chips) || 0;
+                    const rowTotal = formatCalcNumber(valNum * chipsNum);
+                    return `
+                      <div class="grid grid-cols-12 items-stretch bg-[#0c1118]">
+                        <!-- Locked Value Column -->
+                        <div class="col-span-4 px-2.5 py-2.5 border-r border-white/5 flex items-center justify-center gap-2">
+                          ${
+                            state.isEditMode
+                              ? `<button type="button" data-action="delete-chip-row" data-id="${escapeHtml(row.id)}" class="p-1 rounded-md bg-rose-500/20 text-rose-400 hover:bg-rose-500/30 shrink-0">${icon('trash-2', 13)}</button>`
+                              : ''
+                          }
+                          <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#161f2c] border border-white/10 text-sm font-mono tabular-nums font-bold text-slate-200 select-none">
+                            ${icon('lock', 11, 'text-slate-500')}
+                            <span>${escapeHtml(formatCalcNumber(valNum))}</span>
+                          </span>
+                        </div>
+
+                        <!-- Editable Chips Column -->
+                        <div class="col-span-4 px-2 py-2 border-r border-white/5 flex items-center">
+                          <input type="number" inputMode="numeric" data-input="chip-count" data-id="${escapeHtml(row.id)}" value="${row.chips === '' ? '' : chipsNum}" class="w-full bg-[#111822] border border-white/10 rounded-lg text-center text-base font-mono tabular-nums font-bold text-white py-1.5 px-2 focus:outline-none focus:border-emerald-500/70 focus:ring-1 focus:ring-emerald-500/40" />
+                        </div>
+
+                        <!-- Auto-Calculated Row Total -->
+                        <div class="col-span-4 px-2 py-2.5 bg-[#121e2b] flex items-center justify-center font-mono tabular-nums text-base font-extrabold text-sky-300" data-chip-total="${escapeHtml(row.id)}">
+                          ${rowTotal}
+                        </div>
+                      </div>`;
+                  })
+                  .join('');
+
+          main.innerHTML = `
+            <div class="shrink-0 grid grid-cols-12 bg-[#12261a] border-b border-white/10 text-[11px] font-bold uppercase tracking-wider text-emerald-200">
+              <div class="col-span-4 px-3 py-2.5 text-center border-r border-white/10">Value (Locked)</div>
+              <div class="col-span-4 px-3 py-2.5 text-center border-r border-white/10">Chips</div>
+              <div class="col-span-4 px-3 py-2.5 text-center">Total</div>
+            </div>
+
+            <div class="flex-1 overflow-y-auto overscroll-contain scroll-smooth-touch">
+              <div class="divide-y divide-white/5">${chipRowsHtml}</div>
+              <div class="p-3">
+                <button type="button" data-action="open-add-chip-modal" class="w-full py-2.5 rounded-xl border border-dashed border-white/15 hover:border-emerald-500/50 bg-[#111822] hover:bg-[#161f2c] text-slate-300 hover:text-emerald-300 text-xs font-bold transition-all flex items-center justify-center gap-1.5">
+                  ${icon('plus', 15)}<span>Add Chip Value</span>
+                </button>
+              </div>
+            </div>
+
+            ${renderFeedbackBanner('chips')}
+
+            <div class="shrink-0 border-t border-white/15 bg-[#111822] p-3 space-y-2.5">
+              <div class="grid grid-cols-2 rounded-2xl overflow-hidden border border-rose-400/35 shadow-lg">
+                <div class="bg-rose-500/15 px-4 py-3 flex flex-col justify-center border-r border-rose-400/25">
+                  <span class="text-xs font-extrabold uppercase tracking-wider text-rose-200">Grand Total</span>
+                  <span id="chips-total-count" class="text-[11px] text-rose-300/80 font-medium mt-0.5">${chipSummary.totalChipsCount} chips counted</span>
+                </div>
+                <div class="bg-rose-500/25 px-4 py-3 flex items-center justify-center">
+                  <span id="chips-grand-total" class="text-2xl font-mono tabular-nums font-extrabold text-white tracking-tight">${chipSummary.grandTotal}</span>
+                </div>
+              </div>
+
+              <button type="button" id="send-chips-btn" data-action="open-send-chips" ${
+                state.players.length === 0 ? 'disabled' : ''
+              } class="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-bold transition-colors flex items-center justify-center gap-1.5 shadow-md active:scale-[0.99]">
+                <span>Send ${chipSummary.grandTotal} to Player's In Hand</span>
+                ${icon('arrow-up-right', 15)}
+              </button>
+            </div>
+          `;
+          return;
+        }
+
+        // =====================================================================
+        // TAB 3: PROFIT & LOSS + WHO PAYS WHO
+        // =====================================================================
+        if (state.activeTab === 'pnl') {
+          const summary = getGameSummary();
+          const pnl = getProfitLoss();
+
+          let bodyHtml = '';
+          if (state.pnlSubView === 'pnl') {
+            bodyHtml = `
+              <div class="shrink-0 grid grid-cols-2 gap-1.5 px-2.5 pt-1.5">
+                <div class="flex items-center justify-between px-3 py-2 bg-[#8ea9db] text-slate-950 font-extrabold text-xs uppercase tracking-wider rounded-t-xl">
+                  <span>Name</span><span>Profit</span>
+                </div>
+                <div class="flex items-center justify-between px-3 py-2 bg-[#8ea9db] text-slate-950 font-extrabold text-xs uppercase tracking-wider rounded-t-xl">
+                  <span>Name</span><span>Loss</span>
+                </div>
+              </div>
+
+              <div class="flex-1 overflow-y-auto overscroll-contain scroll-smooth-touch px-2.5 pb-2">
+                ${
+                  pnl.maxRows === 0
+                    ? `<div class="py-14 px-4 text-center text-slate-500 text-sm bg-[#111822] border border-white/10 rounded-b-xl">No profits or losses yet. Update <strong class="text-slate-300">Pot</strong> and <strong class="text-slate-300">In Hand</strong> in the Game tab.</div>`
+                    : `<div class="grid grid-cols-2 gap-1.5">
+                         <div class="bg-[#111822] border border-white/10 rounded-b-xl divide-y divide-white/5 overflow-hidden">
+                           ${Array.from({ length: pnl.maxRows })
+                             .map((_, idx) => {
+                               const item = pnl.profits[idx];
+                               return `<div class="flex items-center justify-between px-3 py-2.5 min-h-[42px]">
+                                 ${
+                                   item
+                                     ? `<span class="text-sm font-medium text-slate-100 truncate pr-2">${escapeHtml(item.name)}</span>
+                                        <span class="text-sm font-mono tabular-nums font-bold text-emerald-400 shrink-0">${formatTwoDecimals(item.amount)}</span>`
+                                     : `<span class="text-sm text-transparent select-none">-</span>`
+                                 }
+                               </div>`;
+                             })
+                             .join('')}
+                         </div>
+                         <div class="bg-[#111822] border border-white/10 rounded-b-xl divide-y divide-white/5 overflow-hidden">
+                           ${Array.from({ length: pnl.maxRows })
+                             .map((_, idx) => {
+                               const item = pnl.losses[idx];
+                               return `<div class="flex items-center justify-between px-3 py-2.5 min-h-[42px]">
+                                 ${
+                                   item
+                                     ? `<span class="text-sm font-medium text-slate-100 truncate pr-2">${escapeHtml(item.name)}</span>
+                                        <span class="text-sm font-mono tabular-nums font-bold text-rose-400 shrink-0">${formatTwoDecimals(item.amount)}</span>`
+                                     : `<span class="text-sm text-transparent select-none">-</span>`
+                                 }
+                               </div>`;
+                             })
+                             .join('')}
+                         </div>
+                       </div>`
+                }
+              </div>`;
+          } else {
+            bodyHtml = `
+              <div class="flex-1 overflow-y-auto overscroll-contain scroll-smooth-touch px-3 py-2 space-y-2.5">
+                ${
+                  !summary.isBalanced && summary.totalPot > 0
+                    ? `<div class="px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300 text-xs flex items-center gap-2">
+                         ${icon('alert-circle', 15)}
+                         <span>Table is ${
+                           summary.netDifference > 0
+                             ? `over by +${summary.netDifference}`
+                             : `short by ${Math.abs(summary.netDifference)}`
+                         }. Transfers reflect current values.</span>
+                       </div>`
+                    : ''
+                }
+                ${
+                  pnl.transfers.length === 0
+                    ? `<div class="py-14 px-4 text-center text-slate-500 text-sm bg-[#111822] border border-white/10 rounded-xl">No transfers needed yet.</div>`
+                    : `<div class="flex items-center justify-between px-1">
+                         <span class="text-[11px] font-bold uppercase tracking-wider text-slate-400">${pnl.transfers.length} ${
+                        pnl.transfers.length === 1 ? 'Transfer' : 'Transfers'
+                      } to Settle</span>
+                         ${
+                           pnl.paidCount > 0
+                             ? `<button type="button" data-action="clear-paid-transfers" class="text-[11px] font-semibold text-slate-400 hover:text-emerald-400">Uncheck All</button>`
+                             : ''
+                         }
+                       </div>
+                       <div class="space-y-2">
+                         ${pnl.transfers
+                           .map((t) => {
+                             const isPaid = state.settledTransferIds.includes(t.id);
+                             return `
+                               <button type="button" data-action="toggle-transfer-paid" data-id="${escapeHtml(t.id)}" class="w-full p-3 rounded-xl border text-left transition-all flex items-center gap-3 active:scale-[0.99] ${
+                                 isPaid
+                                   ? 'bg-emerald-950/30 border-emerald-500/30 opacity-75'
+                                   : 'bg-[#111822] border-white/10 hover:border-white/20'
+                               }">
+                                 <div class="w-5 h-5 rounded-md border flex items-center justify-center shrink-0 ${
+                                   isPaid
+                                     ? 'bg-emerald-500 border-emerald-400 text-slate-950'
+                                     : 'border-slate-600 bg-[#090d12]'
+                                 }">${isPaid ? icon('check', 13) : ''}</div>
+                                 <div class="flex-1 min-w-0">
+                                   <div class="flex items-center gap-1.5 text-sm font-semibold flex-wrap ${
+                                     isPaid ? 'line-through text-slate-400' : 'text-slate-100'
+                                   }">
+                                     <span class="text-rose-300 truncate">${escapeHtml(t.from)}</span>
+                                     ${icon('arrow-right', 14, 'text-slate-500')}
+                                     <span class="text-emerald-300 truncate">${escapeHtml(t.to)}</span>
+                                   </div>
+                                   <p class="text-[11px] text-slate-500 mt-0.5">${isPaid ? 'Marked as paid' : 'Tap to mark as paid'}</p>
+                                 </div>
+                                 <div class="font-mono tabular-nums text-sm font-extrabold px-2.5 py-1 rounded-lg shrink-0 ${
+                                   isPaid ? 'bg-emerald-500/10 text-emerald-400/70 line-through' : 'bg-[#161f2c] text-white'
+                                 }">${formatTwoDecimals(t.amount)}</div>
+                               </button>`;
+                           })
+                           .join('')}
+                       </div>
+                       ${
+                         pnl.paidCount === pnl.transfers.length
+                           ? `<div class="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-semibold flex items-center justify-center gap-2">${icon('check-circle-2', 16)}<span>Everyone is settled up for the night!</span></div>`
+                           : ''
+                       }`
+                }
+              </div>`;
+          }
+
+          main.innerHTML = `
+            <div class="shrink-0 px-2.5 pt-2 pb-1">
+              <div class="grid grid-cols-2 p-1 rounded-xl bg-[#111822] border border-white/10 gap-1">
+                <button type="button" data-action="set-pnl-view" data-view="pnl" class="py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                  state.pnlSubView === 'pnl' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-400 hover:text-slate-200'
+                }">Profit &amp; Loss</button>
+                <button type="button" data-action="set-pnl-view" data-view="settle" class="py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center justify-center gap-1.5 ${
+                  state.pnlSubView === 'settle' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-400 hover:text-slate-200'
+                }">
+                  <span>Who Pays Who</span>
+                  ${
+                    pnl.transfers.length > 0
+                      ? `<span class="px-1.5 rounded-full text-[10px] font-mono ${
+                          state.pnlSubView === 'settle' ? 'bg-black/25 text-white' : 'bg-white/10 text-emerald-300'
+                        }">${pnl.paidCount}/${pnl.transfers.length}</span>`
+                      : ''
+                  }
+                </button>
+              </div>
+            </div>
+
+            ${bodyHtml}
+            ${renderFeedbackBanner('pnl')}
+
+            <div class="shrink-0 border-t border-white/15 bg-[#111822] p-3 space-y-2.5">
+              <div class="grid grid-cols-2 gap-2">
+                <div class="rounded-xl bg-emerald-500/10 border border-emerald-500/30 px-3 py-2 flex items-center justify-between">
+                  <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-300/90">Profit</span>
+                  <span class="text-sm font-mono tabular-nums font-extrabold text-emerald-400">${formatTwoDecimals(pnl.totalProfit)}</span>
+                </div>
+                <div class="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3 py-2 flex items-center justify-between">
+                  <span class="text-[11px] font-bold uppercase tracking-wider text-rose-300/90">Loss</span>
+                  <span class="text-sm font-mono tabular-nums font-extrabold text-rose-400">${formatTwoDecimals(pnl.totalLoss)}</span>
+                </div>
+              </div>
+              <button type="button" data-action="export-game-pdf" class="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-colors flex items-center justify-center gap-2 shadow-md active:scale-[0.99]">
+                ${icon('file-down', 15)}<span>Export PDF (Date + Game Sheet + P&amp;L)</span>
+              </button>
+            </div>
+          `;
+          return;
+        }
+
+        // =====================================================================
+        // TAB 4: OWED TAB (Upgraded — Settle Up, Balances, History)
+        // =====================================================================
+        if (state.activeTab === 'owed') {
+          const owed = getGlobalOwedStats();
+
+          let contentHtml = '';
+          if (state.owedSubView === 'settle') {
+            contentHtml = `
+              <div class="flex-1 overflow-y-auto overscroll-contain scroll-smooth-touch px-3 py-2 space-y-2.5">
+                ${
+                  owed.transfers.length === 0
+                    ? `<div class="py-12 px-5 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 text-center space-y-2">
+                         <div class="w-11 h-11 rounded-full bg-emerald-500/20 border border-emerald-400/30 flex items-center justify-center mx-auto text-emerald-300">
+                           ${icon('check-circle-2', 22)}
+                         </div>
+                         <div class="text-sm font-bold text-emerald-300">Everyone is squared up!</div>
+                         <p class="text-xs text-slate-400">No pending transfers across your saved games.</p>
+                       </div>`
+                    : owed.transfers
+                        .map(
+                          (t) => `
+                        <div class="p-3.5 rounded-2xl bg-[#111822] border border-white/10 shadow-sm space-y-3">
+                          <div class="flex items-center justify-between gap-2">
+                            <div class="min-w-0">
+                              <div class="flex items-center gap-1.5 text-sm font-bold flex-wrap">
+                                <span class="text-rose-300 truncate">${escapeHtml(t.from)}</span>
+                                ${icon('arrow-right', 14, 'text-slate-500')}
+                                <span class="text-emerald-300 truncate">${escapeHtml(t.to)}</span>
+                              </div>
+                              <div class="text-[11px] text-slate-500 mt-0.5">Minimal global transfer</div>
+                            </div>
+                            <div class="text-xl font-mono tabular-nums font-extrabold text-white shrink-0">${formatTwoDecimals(t.amount)}</div>
+                          </div>
+                          <div class="grid grid-cols-2 gap-2">
+                            <button type="button" data-action="quick-mark-paid" data-from="${escapeHtml(t.from)}" data-to="${escapeHtml(t.to)}" data-amount="${t.amount}" class="py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-colors flex items-center justify-center gap-1.5 active:scale-[0.98]">
+                              ${icon('check', 14)}<span>Mark Paid</span>
+                            </button>
+                            <button type="button" data-action="open-partial-payment" data-from="${escapeHtml(t.from)}" data-to="${escapeHtml(t.to)}" data-amount="${t.amount}" class="py-2 px-3 rounded-xl bg-[#161f2c] hover:bg-white/10 text-slate-200 border border-white/10 text-xs font-bold transition-colors flex items-center justify-center gap-1.5 active:scale-[0.98]">
+                              ${icon('sliders-horizontal', 13)}<span>Partial</span>
+                            </button>
+                          </div>
+                        </div>`
+                        )
+                        .join('')
+                }
+              </div>`;
+          } else if (state.owedSubView === 'balances') {
+            const toReceive = owed.playersList.filter((p) => p.balance > 0);
+            const toPay = owed.playersList.filter((p) => p.balance < 0);
+            const settled = owed.playersList.filter((p) => p.balance === 0);
+
+            const renderBalanceCard = (p) => {
+              const isReceive = p.balance > 0;
+              const isPay = p.balance < 0;
+              const settledAmt = formatCalcNumber(Math.abs(p.settledDelta));
+              const netLabel = p.allTimeNet > 0 ? `+${p.allTimeNet}` : `${p.allTimeNet}`;
+              return `
+                <div class="p-3 rounded-xl bg-[#111822] border border-white/10 flex items-center justify-between gap-2.5">
+                  <div class="min-w-0">
+                    <div class="flex items-center gap-2">
+                      <span class="text-sm font-bold text-slate-100 truncate">${escapeHtml(p.name)}</span>
+                      ${
+                        isReceive
+                          ? `<span class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-bold">To Receive</span>`
+                          : isPay
+                          ? `<span class="px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/30 text-[10px] font-bold">To Pay</span>`
+                          : `<span class="px-2 py-0.5 rounded-full bg-white/5 text-slate-400 text-[10px] font-semibold">Settled ✓</span>`
+                      }
+                    </div>
+                    <div class="text-[11px] text-slate-500 mt-1 font-mono">
+                      Net: <span class="text-slate-300">${netLabel}</span> • Settled: <span class="text-slate-300">${settledAmt}</span>
+                    </div>
+                  </div>
+                  <div class="flex items-center gap-2 shrink-0">
+                    <span class="font-mono tabular-nums text-sm font-extrabold ${
+                      isReceive ? 'text-emerald-400' : isPay ? 'text-rose-400' : 'text-slate-400'
+                    }">${isReceive ? `+${formatTwoDecimals(p.balance)}` : isPay ? `-${formatTwoDecimals(Math.abs(p.balance))}` : '0.00'}</span>
+                    ${
+                      p.balance !== 0
+                        ? `<button type="button" data-action="open-settle-player" data-name="${escapeHtml(p.name)}" data-balance="${p.balance}" class="px-2.5 py-1.5 rounded-lg bg-[#161f2c] hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[11px] font-bold transition-colors">Settle</button>`
+                        : ''
+                    }
+                  </div>
+                </div>`;
+            };
+
+            contentHtml = `
+              <div class="flex-1 overflow-y-auto overscroll-contain scroll-smooth-touch px-3 py-2 space-y-3">
+                ${
+                  toReceive.length === 0 && toPay.length === 0
+                    ? `<div class="py-10 px-4 text-center text-emerald-300 text-xs font-semibold bg-emerald-500/10 border border-emerald-500/25 rounded-xl">All players have a 0.00 balance!</div>`
+                    : ''
+                }
+                ${
+                  toReceive.length > 0
+                    ? `<div class="space-y-2">
+                         <div class="px-1 text-[11px] font-bold uppercase tracking-wider text-emerald-400/90">To Receive (${toReceive.length})</div>
+                         ${toReceive.map(renderBalanceCard).join('')}
+                       </div>`
+                    : ''
+                }
+                ${
+                  toPay.length > 0
+                    ? `<div class="space-y-2">
+                         <div class="px-1 text-[11px] font-bold uppercase tracking-wider text-rose-400/90">To Pay (${toPay.length})</div>
+                         ${toPay.map(renderBalanceCard).join('')}
+                       </div>`
+                    : ''
+                }
+                ${
+                  settled.length > 0
+                    ? `<div class="pt-1">
+                         <button type="button" data-action="toggle-show-settled" class="w-full py-2 px-3 rounded-xl bg-[#111822] border border-white/10 text-xs font-semibold text-slate-400 hover:text-slate-200 flex items-center justify-between">
+                           <span>Settled Players (${settled.length})</span>
+                           ${icon(state.showSettledPlayers ? 'chevron-up' : 'chevron-down', 14)}
+                         </button>
+                         ${
+                           state.showSettledPlayers
+                             ? `<div class="mt-2 space-y-2">${settled.map(renderBalanceCard).join('')}</div>`
+                             : ''
+                         }
+                       </div>`
+                    : ''
+                }
+              </div>`;
+          } else {
+            contentHtml = `
+              <div class="flex-1 overflow-y-auto overscroll-contain scroll-smooth-touch px-3 py-2 space-y-2">
+                ${
+                  state.globalPayments.length === 0
+                    ? `<div class="py-14 px-4 text-center text-slate-500 text-sm bg-[#111822] border border-white/10 rounded-xl">No settlement payments logged yet.</div>`
+                    : state.globalPayments
+                        .map((pmt) => {
+                          const method = pmt.method || 'UPI';
+                          const methodBadge =
+                            method === 'Cash'
+                              ? `<span class="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-bold">Cash</span>`
+                              : `<span class="px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 text-[10px] font-bold">UPI</span>`;
+                          return `
+                            <div class="p-3 rounded-xl bg-[#111822] border border-white/10 flex items-center justify-between gap-2">
+                              <div class="min-w-0">
+                                <div class="flex items-center gap-1.5 text-sm font-semibold flex-wrap">
+                                  <span class="text-slate-100 truncate">${escapeHtml(pmt.from)}</span>
+                                  ${icon('arrow-right', 13, 'text-slate-500')}
+                                  <span class="text-emerald-300 truncate">${escapeHtml(pmt.to)}</span>
+                                  ${methodBadge}
+                                </div>
+                                <div class="text-[11px] text-slate-500 mt-0.5">${escapeHtml(pmt.date)} • ${escapeHtml(pmt.time)}${
+                            pmt.note ? ` • <span class="text-slate-300">${escapeHtml(pmt.note)}</span>` : ''
+                          }</div>
+                              </div>
+                              <div class="flex items-center gap-2 shrink-0">
+                                <span class="font-mono tabular-nums text-sm font-extrabold text-emerald-400">${formatTwoDecimals(pmt.amount)}</span>
+                                <button type="button" data-action="ask-delete-payment" data-id="${escapeHtml(pmt.id)}" class="p-1.5 rounded-lg bg-rose-500/15 text-rose-400 hover:bg-rose-500/25" title="Undo / Delete Payment">
+                                  ${icon('trash-2', 13)}
+                                </button>
+                              </div>
+                            </div>`;
+                        })
+                        .join('')
+                }
+              </div>`;
+          }
+
+          main.innerHTML = `
+            <!-- Hero Summary Card -->
+            <div class="shrink-0 p-3 pb-2">
+              <div class="rounded-2xl ${
+                owed.totalUnsettled === 0
+                  ? 'bg-gradient-to-br from-[#12261d] via-[#111822] to-[#111822] border-emerald-500/30'
+                  : 'bg-gradient-to-br from-[#1f1c14] via-[#111822] to-[#111822] border-amber-500/25'
+              } border p-3.5 shadow-lg space-y-3">
+                <div class="flex items-start justify-between gap-2">
+                  <div>
+                    <div class="text-[11px] font-bold uppercase tracking-wider ${
+                      owed.totalUnsettled === 0 ? 'text-emerald-400' : 'text-amber-300/90'
+                    }">${owed.totalUnsettled === 0 ? 'Status' : 'Total Unsettled'}</div>
+                    <div class="text-3xl font-mono tabular-nums font-extrabold tracking-tight mt-0.5 leading-none ${
+                      owed.totalUnsettled === 0 ? 'text-emerald-400' : 'text-white'
+                    }">${owed.totalUnsettled === 0 ? 'All Settled!' : formatTwoDecimals(owed.totalUnsettled)}</div>
+                  </div>
+                  <button type="button" data-action="copy-owed-whatsapp" class="px-2.5 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-emerald-300 border border-white/10 text-[11px] font-bold flex items-center gap-1.5 shrink-0 active:scale-95">
+                    ${icon('copy', 12)}<span>Copy</span>
+                  </button>
+                </div>
+
+                <!-- Compact Metrics Row -->
+                <div class="grid grid-cols-3 gap-2 pt-2 border-t border-white/10">
+                  <div>
+                    <div class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Pending</div>
+                    <div class="text-xs font-mono font-bold text-white mt-0.5">${owed.transfers.length} ${owed.transfers.length === 1 ? 'transfer' : 'transfers'}</div>
+                  </div>
+                  <div>
+                    <div class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Owed / Owing</div>
+                    <div class="text-xs font-mono font-bold mt-0.5"><span class="text-emerald-400">${owed.creditorsCount}</span> / <span class="text-rose-400">${owed.debtorsCount}</span></div>
+                  </div>
+                  <div class="text-right">
+                    <div class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Settled</div>
+                    <div class="text-xs font-mono font-bold text-emerald-300 mt-0.5">${formatTwoDecimals(owed.totalSettledToDate)}</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 3-Way Segmented Sub-Tab Switcher -->
+            <div class="shrink-0 px-3 pb-1">
+              <div class="grid grid-cols-3 p-1 rounded-xl bg-[#111822] border border-white/10 gap-1">
+                <button type="button" data-action="set-owed-view" data-view="settle" class="py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                  state.owedSubView === 'settle' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-400 hover:text-slate-200'
+                }">Settle Up</button>
+                <button type="button" data-action="set-owed-view" data-view="balances" class="py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                  state.owedSubView === 'balances' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-400 hover:text-slate-200'
+                }">Balances</button>
+                <button type="button" data-action="set-owed-view" data-view="log" class="py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                  state.owedSubView === 'log' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-400 hover:text-slate-200'
+                }">History (${state.globalPayments.length})</button>
+              </div>
+            </div>
+
+            ${contentHtml}
+            ${renderFeedbackBanner('owed')}
+
+            <div class="shrink-0 border-t border-white/15 bg-[#111822] p-3">
+              <button type="button" data-action="open-record-payment" class="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-colors flex items-center justify-center gap-1.5 shadow-md active:scale-[0.99]">
+                ${icon('plus', 15)}<span>Log Payment (UPI / Cash)</span>
+              </button>
+            </div>
+          `;
+          return;
+        }
+
+        // =====================================================================
+        // TAB 5: ALL-TIME STATS (Upgraded Analytics UI)
+        // =====================================================================
+        const stats = getAllTimeStats();
+        const activeEntries = getCurrentGameEntries();
+
+        const rowsHtml =
+          stats.rows.length === 0
+            ? `<div class="py-14 px-4 text-center text-slate-500 text-sm">No players found. Add players in the <strong class="text-slate-300">Game</strong> tab.</div>`
+            : stats.rows
+                .map((row, idx) => {
+                  let rowBg = 'bg-[#0c1118] hover:bg-[#131b26]';
+                  let diffColor = 'text-slate-400';
+                  let formattedDiff = '0';
+                  if (row.diff > 0) {
+                    rowBg = 'bg-emerald-950/30 hover:bg-emerald-950/45';
+                    diffColor = 'text-emerald-400';
+                    formattedDiff = `+${row.diff}`;
+                  } else if (row.diff < 0) {
+                    rowBg = 'bg-rose-950/30 hover:bg-rose-950/45';
+                    diffColor = 'text-rose-400';
+                    formattedDiff = `${row.diff}`;
+                  }
+
+                  const rankBadge =
+                    state.allTimeSortMode === 'rank'
+                      ? idx === 0
+                        ? `<span class="text-[11px] font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-400/40 shrink-0">🥇</span>`
+                        : idx === 1
+                        ? `<span class="text-[11px] font-bold px-1.5 py-0.5 rounded bg-slate-400/20 text-slate-200 border border-slate-400/30 shrink-0">🥈</span>`
+                        : idx === 2
+                        ? `<span class="text-[11px] font-bold px-1.5 py-0.5 rounded bg-orange-500/20 text-orange-300 border border-orange-400/35 shrink-0">🥉</span>`
+                        : `<span class="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-white/5 text-slate-400 shrink-0">#${idx + 1}</span>`
+                      : '';
+
+                  return `
+                    <button type="button" data-action="open-player-stats" data-key="${escapeHtml(row.key)}" class="w-full text-left grid grid-cols-[1.45fr_1fr_1fr_1fr] items-center transition-colors ${rowBg}">
+                      <div class="px-3 py-2.5 border-r border-white/5 min-w-0 flex items-center gap-1.5">
+                        ${rankBadge}
+                        <span class="text-sm font-semibold text-slate-100 truncate flex-1">${escapeHtml(row.name)}</span>
+                        ${icon('chevron-right', 13, 'text-slate-500')}
+                      </div>
+                      <div class="px-2 py-2.5 text-right border-r border-white/5 font-mono tabular-nums text-sm font-semibold text-emerald-400">${row.profit}</div>
+                      <div class="px-2 py-2.5 text-right border-r border-white/5 font-mono tabular-nums text-sm font-semibold text-rose-400">${row.loss}</div>
+                      <div class="px-2.5 py-2.5 text-right font-mono tabular-nums text-sm font-extrabold ${diffColor}">${formattedDiff}</div>
+                    </button>`;
+                })
+                .join('');
+
+        main.innerHTML = `
+          <!-- Top KPI Summary Cards -->
+          <div class="shrink-0 p-3 pb-2 grid grid-cols-3 gap-2">
+            <div class="rounded-xl bg-[#111822] border border-white/10 p-2.5">
+              <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Games</div>
+              <div class="text-lg font-mono font-extrabold text-white mt-0.5">${state.gameHistory.length}</div>
+            </div>
+            <div class="rounded-xl bg-[#111822] border border-emerald-500/25 p-2.5 min-w-0">
+              <div class="text-[10px] font-bold uppercase tracking-wider text-emerald-400/90">Top Winner</div>
+              <div class="text-xs font-bold text-white truncate mt-1">${stats.topWinner ? escapeHtml(stats.topWinner.name) : '—'}</div>
+              <div class="text-[11px] font-mono font-bold text-emerald-400">${stats.topWinner ? `+${stats.topWinner.diff}` : '0'}</div>
+            </div>
+            <div class="rounded-xl bg-[#111822] border border-white/10 p-2.5">
+              <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Profit Pool</div>
+              <div class="text-base font-mono font-extrabold text-emerald-300 mt-1 truncate">${stats.totalProfit}</div>
+            </div>
+          </div>
+
+          <!-- Table Header -->
+          <div class="shrink-0 grid grid-cols-[1.45fr_1fr_1fr_1fr] bg-[#111822] border-y border-white/10 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+            <div class="px-3 py-2 border-r border-white/5">${state.allTimeSortMode === 'rank' ? 'Rank / Name' : 'Name'}</div>
+            <div class="px-2 py-2 text-right border-r border-white/5 text-emerald-300">Profit</div>
+            <div class="px-2 py-2 text-right border-r border-white/5 text-rose-300">Loss</div>
+            <div class="px-2.5 py-2 text-right">Diff</div>
+          </div>
+
+          <!-- Scrollable All-Time Rows -->
+          <div class="flex-1 overflow-y-auto overscroll-contain scroll-smooth-touch">
+            <div class="divide-y divide-white/5">${rowsHtml}</div>
+          </div>
+
+          ${renderFeedbackBanner('alltime')}
+
+          <!-- Footer Totals & Actions -->
+          <div class="shrink-0 border-t border-white/15 bg-[#111822]">
+            <div class="grid grid-cols-[1.45fr_1fr_1fr_1fr] items-center text-sm font-bold border-b border-white/10">
+              <div class="px-3 py-2 border-r border-white/5 text-xs uppercase tracking-wider text-slate-400">Totals</div>
+              <div class="px-2 py-2 text-right font-mono tabular-nums text-emerald-400 border-r border-white/5">${stats.totalProfit}</div>
+              <div class="px-2 py-2 text-right font-mono tabular-nums text-rose-400 border-r border-white/5">${stats.totalLoss}</div>
+              <div class="px-2.5 py-2 text-right font-mono tabular-nums ${
+                stats.totalDiff === 0 ? 'text-slate-300' : stats.totalDiff > 0 ? 'text-emerald-400' : 'text-rose-400'
+              }">${stats.totalDiff > 0 ? `+${stats.totalDiff}` : stats.totalDiff}</div>
+            </div>
+
+            <div class="p-3 flex gap-2">
+              <button type="button" data-action="open-save-game" ${
+                activeEntries.length === 0 ? 'disabled' : ''
+              } class="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-bold transition-colors flex items-center justify-center gap-1.5 shadow-md active:scale-[0.99]">
+                ${icon('save', 15)}<span>Save Current Game</span>
+              </button>
+              <button type="button" data-action="export-alltime-pdf" ${
+                stats.rows.length === 0 ? 'disabled' : ''
+              } class="py-2.5 px-3.5 rounded-xl bg-[#161f2c] hover:bg-white/10 disabled:opacity-40 text-emerald-300 border border-emerald-500/35 text-xs font-bold transition-colors flex items-center justify-center gap-1.5 active:scale-[0.99]">
+                ${icon('file-down', 14)}<span>PDF</span>
+              </button>
+            </div>
+          </div>
+        `;
+      }
+
+      function renderNav() {
+        const nav = document.getElementById('app-nav');
+        const owed = getGlobalOwedStats();
+        const tabs = [
+          { id: 'game', label: 'Game', icon: 'table-2' },
+          { id: 'chips', label: 'Chips', icon: 'coins' },
+          { id: 'pnl', label: 'P&L', icon: 'trending-up' },
+          { id: 'owed', label: 'Owed', icon: 'hand-coins', badge: owed.transfers.length },
+          { id: 'alltime', label: 'All-Time', icon: 'trophy' },
+        ];
+
+        nav.innerHTML = `
+          <div class="grid grid-cols-5 px-1.5 py-1.5 gap-1">
+            ${tabs
+              .map((t) => {
+                const active = state.activeTab === t.id;
+                return `
+                  <button type="button" data-action="switch-tab" data-tab="${t.id}" class="relative flex flex-col items-center justify-center py-1.5 px-1 rounded-xl transition-colors ${
+                    active ? 'text-emerald-400 bg-emerald-500/15' : 'text-slate-500 hover:text-slate-300'
+                  }">
+                    ${icon(t.icon, 19, 'mb-0.5')}
+                    <span class="text-[10px] font-bold uppercase tracking-wider leading-none">${t.label}</span>
+                    ${
+                      t.badge > 0
+                        ? `<span class="absolute top-1 right-2 min-w-[15px] h-[15px] px-1 rounded-full bg-amber-500 text-slate-950 text-[9px] font-extrabold flex items-center justify-center">${t.badge}</span>`
+                        : ''
+                    }
+                  </button>`;
+              })
+              .join('')}
+          </div>`;
+      }
+
+      function renderModals() {
+        const root = document.getElementById('modal-root');
+        if (!state.modal) {
+          root.innerHTML = '';
+          return;
+        }
+
+        // Quick Re-buy Modal
+        if (state.modal === 'rebuy') {
+          const player = state.players.find((p) => p.id === state.rebuyPlayerId);
+          if (!player) {
+            state.modal = null;
+            root.innerHTML = '';
+            return;
+          }
+          root.innerHTML = `
+            <div class="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-4">
+              <div data-action="close-modal" class="absolute inset-0 bg-black/75 backdrop-blur-sm"></div>
+              <div class="relative z-10 w-full max-w-sm bg-[#111822] border border-white/15 rounded-2xl p-5 shadow-2xl">
+                <div class="flex items-center justify-between mb-3">
+                  <div>
+                    <h3 class="text-base font-bold text-white">Add to ${escapeHtml(player.name)}'s Pot</h3>
+                    <p class="text-xs text-slate-400">Current Pot: <span class="font-mono text-slate-200">${player.pot || 0}</span></p>
+                  </div>
+                  <button type="button" data-action="close-modal" class="p-1 rounded-lg text-slate-400 hover:text-white">${icon('x', 18)}</button>
+                </div>
+                <div class="grid grid-cols-4 gap-2 mb-4">
+                  ${[50, 100, 200, 500]
+                    .map(
+                      (preset) =>
+                        `<button type="button" data-action="apply-rebuy-preset" data-amount="${preset}" class="py-2 rounded-xl bg-[#161f2c] hover:bg-emerald-500/25 hover:text-emerald-300 border border-white/10 text-xs font-mono font-bold text-slate-200 transition-colors active:scale-95">+${preset}</button>`
+                    )
+                    .join('')}
+                </div>
+                <form id="rebuy-custom-form" class="flex gap-2">
+                  <input id="rebuy-custom-input" type="number" inputMode="decimal" step="any" min="0.01" placeholder="Custom amount..." class="flex-1 bg-[#090d12] border border-white/15 rounded-xl px-3 py-2.5 text-sm font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500" />
+                  <button type="submit" class="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold">Add</button>
+                </form>
+              </div>
+            </div>`;
+          refreshIcons();
+          document.getElementById('rebuy-custom-input')?.focus();
+          return;
+        }
+
+        // Reset Game Modal
+        if (state.modal === 'resetGame') {
+          root.innerHTML = `
+            <div class="fixed inset-0 z-50 flex items-center justify-center p-4">
+              <div data-action="close-modal" class="absolute inset-0 bg-black/75 backdrop-blur-sm"></div>
+              <div class="relative z-10 w-full max-w-xs bg-[#111822] border border-white/15 rounded-2xl p-5 shadow-2xl">
+                <h3 class="text-base font-bold text-white mb-1.5">Reset Game?</h3>
+                <p class="text-xs text-slate-400 leading-relaxed mb-5">This will set everyone's <strong class="text-slate-200">Pot</strong> and <strong class="text-slate-200">In Hand</strong> back to 0 while keeping all player names.</p>
+                <div class="flex gap-2">
+                  <button type="button" data-action="close-modal" class="flex-1 py-2.5 rounded-xl bg-[#161f2c] text-slate-200 text-xs font-bold">Cancel</button>
+                  <button type="button" data-action="confirm-reset-game" class="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold">Reset to 0</button>
+                </div>
+              </div>
+            </div>`;
+          refreshIcons();
+          return;
+        }
+
+        // Add Chip Value Modal (Tab 2)
+        if (state.modal === 'addChipValue') {
+          root.innerHTML = `
+            <div class="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-4">
+              <div data-action="close-modal" class="absolute inset-0 bg-black/75 backdrop-blur-sm"></div>
+              <div class="relative z-10 w-full max-w-sm bg-[#111822] border border-white/15 rounded-2xl p-5 shadow-2xl">
+                <div class="flex items-center justify-between mb-3">
+                  <div>
+                    <h3 class="text-base font-bold text-white">Add Chip Value</h3>
+                    <p class="text-xs text-slate-400">New denomination will be locked and sorted automatically</p>
+                  </div>
+                  <button type="button" data-action="close-modal" class="p-1 rounded-lg text-slate-400 hover:text-white">${icon('x', 18)}</button>
+                </div>
+                <form id="add-chip-value-form" class="space-y-3">
+                  <input id="new-chip-value-input" type="number" step="any" min="0.01" inputMode="decimal" placeholder="e.g. 25, 50, 100..." class="w-full bg-[#090d12] border border-white/15 rounded-xl px-3.5 py-2.5 text-base font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500" />
+                  ${
+                    state.chipModalError
+                      ? `<div class="text-xs text-rose-400 font-medium">${escapeHtml(state.chipModalError)}</div>`
+                      : ''
+                  }
+                  <div class="flex gap-2">
+                    <button type="button" data-action="close-modal" class="flex-1 py-2.5 rounded-xl bg-[#161f2c] text-slate-300 text-xs font-bold">Cancel</button>
+                    <button type="submit" class="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold">Add Value</button>
+                  </div>
+                </form>
+              </div>
+            </div>`;
+          refreshIcons();
+          document.getElementById('new-chip-value-input')?.focus();
+          return;
+        }
+
+        // Send Chip Total to Player Modal (Tab 2)
+        if (state.modal === 'sendChips') {
+          const chipSummary = getChipSummary();
+          root.innerHTML = `
+            <div class="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-4">
+              <div data-action="close-modal" class="absolute inset-0 bg-black/75 backdrop-blur-sm"></div>
+              <div class="relative z-10 w-full max-w-sm bg-[#111822] border border-white/15 rounded-2xl p-5 shadow-2xl max-h-[75vh] flex flex-col">
+                <div class="flex items-center justify-between mb-3 shrink-0">
+                  <div>
+                    <h3 class="text-base font-bold text-white">Set Player's In Hand</h3>
+                    <p class="text-xs text-slate-400">Assign <span class="font-mono font-bold text-emerald-400">${chipSummary.grandTotal}</span> to a player</p>
+                  </div>
+                  <button type="button" data-action="close-modal" class="p-1 rounded-lg text-slate-400 hover:text-white">${icon('x', 18)}</button>
+                </div>
+                <div class="overflow-y-auto divide-y divide-white/5 border border-white/10 rounded-xl bg-[#090d12]">
+                  ${state.players
+                    .map(
+                      (p) => `
+                    <button type="button" data-action="confirm-send-chips" data-id="${escapeHtml(p.id)}" class="w-full px-3.5 py-2.5 flex items-center justify-between hover:bg-emerald-500/15 text-left transition-colors">
+                      <span class="text-sm font-medium text-slate-100">${escapeHtml(p.name)}</span>
+                      <span class="text-xs font-mono text-slate-400">Current: ${p.inHand || 0}</span>
+                    </button>`
+                    )
+                    .join('')}
+                </div>
+              </div>
+            </div>`;
+          refreshIcons();
+          return;
+        }
+
+        // Record Global Settlement Payment Modal (Tab 4 — Enhanced)
+        if (state.modal === 'recordPayment') {
+          const owed = getGlobalOwedStats();
+          const names = owed.playersList.map((p) => p.name);
+          const pre = state.paymentPrefill;
+          const optionsHtml = (selected) =>
+            `<option value="">Select player...</option>` +
+            names
+              .map(
+                (n) =>
+                  `<option value="${escapeHtml(n)}" ${selected === n ? 'selected' : ''}>${escapeHtml(n)}</option>`
+              )
+              .join('');
+
+          const fromPlayer = pre.from ? owed.byName.get(pre.from.toLowerCase()) : null;
+          const fullOwedSuggestion =
+            fromPlayer && fromPlayer.balance < 0 ? Math.abs(fromPlayer.balance) : null;
+
+          root.innerHTML = `
+            <div class="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-4">
+              <div data-action="close-modal" class="absolute inset-0 bg-black/75 backdrop-blur-sm"></div>
+              <div class="relative z-10 w-full max-w-sm bg-[#111822] border border-white/15 rounded-2xl p-5 shadow-2xl">
+                <div class="flex items-center justify-between mb-3">
+                  <div>
+                    <h3 class="text-base font-bold text-white">Log Settlement Payment</h3>
+                    <p class="text-xs text-slate-400">Updates Owed balances only (keeps All-Time intact)</p>
+                  </div>
+                  <button type="button" data-action="close-modal" class="p-1 rounded-lg text-slate-400 hover:text-white">${icon('x', 18)}</button>
+                </div>
+                <form id="record-payment-form" class="space-y-3">
+                  <div class="grid grid-cols-2 gap-2">
+                    <div>
+                      <label class="block text-[11px] font-bold uppercase text-slate-400 mb-1">Who Paid</label>
+                      <select id="pmt-from" class="w-full bg-[#090d12] border border-white/15 rounded-xl px-2.5 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-500">
+                        ${optionsHtml(pre.from)}
+                      </select>
+                    </div>
+                    <div>
+                      <label class="block text-[11px] font-bold uppercase text-slate-400 mb-1">Who Received</label>
+                      <select id="pmt-to" class="w-full bg-[#090d12] border border-white/15 rounded-xl px-2.5 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-500">
+                        ${optionsHtml(pre.to)}
+                      </select>
+                    </div>
+                  </div>
+                  <div>
+                    <div class="flex items-center justify-between mb-1">
+                      <label class="block text-[11px] font-bold uppercase text-slate-400">Amount</label>
+                      ${
+                        fullOwedSuggestion
+                          ? `<button type="button" data-action="fill-full-owed" data-amount="${fullOwedSuggestion}" class="text-[11px] font-bold text-emerald-400 hover:text-emerald-300">Full Owed: ${formatTwoDecimals(fullOwedSuggestion)}</button>`
+                          : ''
+                      }
+                    </div>
+                    <input id="pmt-amount" type="number" step="any" min="0.01" inputMode="decimal" value="${escapeHtml(pre.amount)}" placeholder="0.00" class="w-full bg-[#090d12] border border-white/15 rounded-xl px-3 py-2.5 text-base font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500" />
+                  </div>
+                  <div>
+                    <label class="block text-[11px] font-bold uppercase text-slate-400 mb-1">Method</label>
+                    <div class="grid grid-cols-2 gap-2">
+                      <button type="button" data-action="set-payment-method" data-method="UPI" class="py-2 rounded-xl text-xs font-bold border transition-colors ${
+                        (pre.method || 'UPI') === 'UPI'
+                          ? 'bg-indigo-500/20 text-indigo-300 border-indigo-400/50'
+                          : 'bg-[#090d12] text-slate-400 border-white/10'
+                      }">UPI</button>
+                      <button type="button" data-action="set-payment-method" data-method="Cash" class="py-2 rounded-xl text-xs font-bold border transition-colors ${
+                        pre.method === 'Cash'
+                          ? 'bg-amber-500/20 text-amber-300 border-amber-400/50'
+                          : 'bg-[#090d12] text-slate-400 border-white/10'
+                      }">Cash</button>
+                    </div>
+                  </div>
+                  <div>
+                    <label class="block text-[11px] font-bold uppercase text-slate-400 mb-1">Note (Optional)</label>
+                    <input id="pmt-note" type="text" value="${escapeHtml(pre.note || '')}" placeholder="e.g., GPay, Cash at table..." class="w-full bg-[#090d12] border border-white/15 rounded-xl px-3 py-2 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500" />
+                  </div>
+                  ${state.paymentModalError ? `<div class="text-xs text-rose-400 font-medium">${escapeHtml(state.paymentModalError)}</div>` : ''}
+                  <div class="flex gap-2 pt-1">
+                    <button type="button" data-action="close-modal" class="flex-1 py-2.5 rounded-xl bg-[#161f2c] text-slate-300 text-xs font-bold">Cancel</button>
+                    <button type="submit" class="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold">Save Payment</button>
+                  </div>
+                </form>
+              </div>
+            </div>`;
+          refreshIcons();
+          return;
+        }
+
+        // Delete Payment Confirmation Modal
+        if (state.modal === 'deletePayment') {
+          const pmt = state.globalPayments.find((p) => p.id === state.deletePaymentId);
+          if (!pmt) {
+            state.modal = null;
+            root.innerHTML = '';
+            return;
+          }
+          root.innerHTML = `
+            <div class="fixed inset-0 z-50 flex items-center justify-center p-4">
+              <div data-action="close-modal" class="absolute inset-0 bg-black/75 backdrop-blur-sm"></div>
+              <div class="relative z-10 w-full max-w-xs bg-[#111822] border border-white/15 rounded-2xl p-5 shadow-2xl">
+                <h3 class="text-base font-bold text-white mb-1.5">Undo Payment?</h3>
+                <p class="text-xs text-slate-400 leading-relaxed mb-5">
+                  Remove <strong class="text-slate-200">${escapeHtml(pmt.from)} → ${escapeHtml(pmt.to)} (${formatTwoDecimals(pmt.amount)})</strong>? This will restore the owed balance.
+                </p>
+                <div class="flex gap-2">
+                  <button type="button" data-action="close-modal" class="flex-1 py-2.5 rounded-xl bg-[#161f2c] text-slate-200 text-xs font-bold">Cancel</button>
+                  <button type="button" data-action="confirm-delete-payment" class="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold">Delete</button>
+                </div>
+              </div>
+            </div>`;
+          refreshIcons();
+          return;
+        }
+
+        // Player Fun Stats Modal (Tab 5)
+        if (state.modal === 'playerStats') {
+          const stats = getAllTimeStats();
+          const p = stats.byKey.get(state.selectedStatPlayerKey);
+          if (!p) {
+            state.modal = null;
+            root.innerHTML = '';
+            return;
+          }
+          const avg = p.gamesPlayed > 0 ? formatCalcNumber(p.diff / p.gamesPlayed) : 0;
+
+          root.innerHTML = `
+            <div class="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-4">
+              <div data-action="close-modal" class="absolute inset-0 bg-black/75 backdrop-blur-sm"></div>
+              <div class="relative z-10 w-full max-w-sm bg-[#111822] border border-white/15 rounded-2xl p-5 shadow-2xl max-h-[82vh] flex flex-col">
+                <div class="flex items-center justify-between mb-4 shrink-0">
+                  <div class="flex items-center gap-2.5">
+                    <div class="w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400">${icon('award', 18)}</div>
+                    <div>
+                      <h3 class="text-base font-bold text-white leading-tight">${escapeHtml(p.name)}</h3>
+                      <p class="text-xs text-slate-400">${p.gamesPlayed} ${p.gamesPlayed === 1 ? 'Game' : 'Games'} Played</p>
+                    </div>
+                  </div>
+                  <button type="button" data-action="close-modal" class="p-1 rounded-lg text-slate-400 hover:text-white">${icon('x', 18)}</button>
+                </div>
+
+                <div class="overflow-y-auto space-y-3">
+                  <div class="rounded-xl p-3.5 border flex items-center justify-between ${
+                    p.diff > 0
+                      ? 'bg-emerald-500/10 border-emerald-500/30'
+                      : p.diff < 0
+                      ? 'bg-rose-500/10 border-rose-500/30'
+                      : 'bg-[#090d12] border-white/10'
+                  }">
+                    <div>
+                      <span class="text-[11px] font-bold uppercase tracking-wider text-slate-400">All-Time Net</span>
+                      <div class="text-xs text-slate-400 mt-0.5">Profit <span class="text-emerald-400 font-mono font-bold">${p.profit}</span> • Loss <span class="text-rose-400 font-mono font-bold">${p.loss}</span></div>
+                    </div>
+                    <span class="text-2xl font-mono font-extrabold ${
+                      p.diff > 0 ? 'text-emerald-400' : p.diff < 0 ? 'text-rose-400' : 'text-slate-300'
+                    }">${p.diff > 0 ? `+${p.diff}` : p.diff}</span>
+                  </div>
+
+                  <div class="grid grid-cols-2 gap-2">
+                    <div class="rounded-xl bg-[#090d12] border border-white/10 p-3">
+                      <div class="text-[11px] text-slate-400 font-semibold mb-1">Win Rate</div>
+                      <div class="text-lg font-mono font-bold text-white">${p.winRate}%</div>
+                      <div class="text-[11px] text-slate-500">${p.wins}W – ${p.lossesCount}L${p.evenCount > 0 ? ` – ${p.evenCount}E` : ''}</div>
+                    </div>
+                    <div class="rounded-xl bg-[#090d12] border border-white/10 p-3">
+                      <div class="text-[11px] text-slate-400 font-semibold mb-1">Avg / Game</div>
+                      <div class="text-lg font-mono font-bold ${
+                        avg > 0 ? 'text-emerald-400' : avg < 0 ? 'text-rose-400' : 'text-slate-300'
+                      }">${avg > 0 ? `+${avg}` : avg}</div>
+                      <div class="text-[11px] text-slate-500">Across ${p.gamesPlayed} sessions</div>
+                    </div>
+                    <div class="rounded-xl bg-[#090d12] border border-white/10 p-3">
+                      <div class="text-[11px] text-slate-400 font-semibold mb-1">Biggest Win</div>
+                      <div class="text-base font-mono font-bold text-emerald-400">${p.biggestWin ? `+${p.biggestWin.amount}` : '—'}</div>
+                      <div class="text-[10px] text-slate-500 truncate">${escapeHtml(p.biggestWin?.date || 'No wins yet')}</div>
+                    </div>
+                    <div class="rounded-xl bg-[#090d12] border border-white/10 p-3">
+                      <div class="text-[11px] text-slate-400 font-semibold mb-1">Biggest Loss</div>
+                      <div class="text-base font-mono font-bold text-rose-400">${p.biggestLoss ? `-${p.biggestLoss.amount}` : '—'}</div>
+                      <div class="text-[10px] text-slate-500 truncate">${escapeHtml(p.biggestLoss?.date || 'No losses yet')}</div>
+                    </div>
+                  </div>
+
+                  <div>
+                    <h4 class="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">Recent Sessions</h4>
+                    ${
+                      p.recentGames.length === 0
+                        ? `<div class="rounded-xl bg-[#090d12] border border-white/10 py-5 px-3 text-center text-xs text-slate-500">No saved games recorded yet.</div>`
+                        : `<div class="rounded-xl bg-[#090d12] border border-white/10 divide-y divide-white/5 max-h-40 overflow-y-auto">
+                             ${p.recentGames
+                               .slice(0, 10)
+                               .map(
+                                 (g) => `
+                               <div class="px-3 py-2 flex items-center justify-between text-xs">
+                                 <span class="text-slate-300">${escapeHtml(g.date)} <span class="text-slate-500">• ${escapeHtml(g.time)}</span></span>
+                                 <span class="font-mono font-bold ${
+                                   g.net > 0 ? 'text-emerald-400' : g.net < 0 ? 'text-rose-400' : 'text-slate-400'
+                                 }">${g.net > 0 ? `+${g.net}` : g.net}</span>
+                               </div>`
+                               )
+                               .join('')}
+                           </div>`
+                    }
+                  </div>
+                </div>
+              </div>
+            </div>`;
+          refreshIcons();
+          return;
+        }
+
+        // Save Current Game Modal (Tab 5)
+        if (state.modal === 'saveGame') {
+          const summary = getGameSummary();
+          const entries = getCurrentGameEntries();
+          root.innerHTML = `
+            <div class="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-4">
+              <div data-action="close-modal" class="absolute inset-0 bg-black/75 backdrop-blur-sm"></div>
+              <div class="relative z-10 w-full max-w-sm bg-[#111822] border border-white/15 rounded-2xl p-5 shadow-2xl max-h-[80vh] flex flex-col">
+                <div class="flex items-center justify-between mb-3 shrink-0">
+                  <div>
+                    <h3 class="text-base font-bold text-white">Save Current Game?</h3>
+                    <p class="text-xs text-slate-400">Adds results to All-Time &amp; Owed balances</p>
+                  </div>
+                  <button type="button" data-action="close-modal" class="p-1 rounded-lg text-slate-400 hover:text-white">${icon('x', 18)}</button>
+                </div>
+                ${
+                  !summary.isBalanced && summary.totalPot > 0
+                    ? `<div class="mb-3 px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300 text-xs flex items-center gap-2 shrink-0">${icon('alert-circle', 15)}<span>Table is ${
+                        summary.netDifference > 0
+                          ? `over by +${summary.netDifference}`
+                          : `short by ${Math.abs(summary.netDifference)}`
+                      }.</span></div>`
+                    : ''
+                }
+                <div class="overflow-y-auto divide-y divide-white/5 border border-white/10 rounded-xl bg-[#090d12] mb-4">
+                  ${entries
+                    .map(
+                      (entry) => `
+                    <div class="px-3.5 py-2 flex items-center justify-between text-sm">
+                      <span class="font-medium text-slate-100">${escapeHtml(entry.name)}</span>
+                      <span class="font-mono font-bold ${
+                        entry.net > 0 ? 'text-emerald-400' : entry.net < 0 ? 'text-rose-400' : 'text-slate-400'
+                      }">${entry.net > 0 ? `+${entry.net}` : entry.net}</span>
+                    </div>`
+                    )
+                    .join('')}
+                </div>
+                <div class="space-y-2 shrink-0">
+                  <button type="button" data-action="confirm-save-game" data-reset="true" class="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold">Save &amp; Reset Game Sheet</button>
+                  <button type="button" data-action="confirm-save-game" data-reset="false" class="w-full py-2.5 rounded-xl bg-[#161f2c] hover:bg-white/10 text-slate-200 text-xs font-bold border border-white/10">Save Only (Keep Sheet)</button>
+                </div>
+              </div>
+            </div>`;
+          refreshIcons();
+          return;
+        }
+
+        // Saved Games Log Modal (Tab 5)
+        if (state.modal === 'historyLog') {
+          root.innerHTML = `
+            <div class="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-4">
+              <div data-action="close-modal" class="absolute inset-0 bg-black/75 backdrop-blur-sm"></div>
+              <div class="relative z-10 w-full max-w-sm bg-[#111822] border border-white/15 rounded-2xl p-5 shadow-2xl max-h-[80vh] flex flex-col">
+                <div class="flex items-center justify-between mb-3 shrink-0">
+                  <div>
+                    <h3 class="text-base font-bold text-white">Saved Games Log</h3>
+                    <p class="text-xs text-slate-400">${state.gameHistory.length} ${state.gameHistory.length === 1 ? 'game' : 'games'} recorded</p>
+                  </div>
+                  <button type="button" data-action="close-modal" class="p-1 rounded-lg text-slate-400 hover:text-white">${icon('x', 18)}</button>
+                </div>
+                <div class="overflow-y-auto space-y-2.5">
+                  ${
+                    state.gameHistory.length === 0
+                      ? `<div class="py-10 text-center text-slate-500 text-xs">No games saved yet.</div>`
+                      : state.gameHistory
+                          .map(
+                            (game, idx) => `
+                          <div class="rounded-xl border border-white/10 bg-[#090d12] p-3">
+                            <div class="flex items-center justify-between mb-2">
+                              <div>
+                                <span class="text-xs font-bold text-slate-200">Game #${state.gameHistory.length - idx}</span>
+                                <span class="text-[11px] text-slate-500 ml-2">${escapeHtml(game.date)} • ${escapeHtml(game.time)}</span>
+                              </div>
+                              <button type="button" data-action="delete-saved-game" data-id="${escapeHtml(game.id)}" class="p-1 rounded bg-rose-500/15 text-rose-400 hover:bg-rose-500/25">${icon('trash-2', 13)}</button>
+                            </div>
+                            <div class="flex flex-wrap gap-1.5">
+                              ${(game.entries || [])
+                                .map(
+                                  (entry) => `
+                                <span class="text-[11px] px-2 py-0.5 rounded-md font-mono border ${
+                                  entry.net > 0
+                                    ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                                    : entry.net < 0
+                                    ? 'bg-rose-500/10 text-rose-300 border-rose-500/30'
+                                    : 'bg-white/5 text-slate-400 border-white/10'
+                                }">${escapeHtml(entry.name)}: ${entry.net > 0 ? `+${entry.net}` : entry.net}</span>`
+                                )
+                                .join('')}
+                            </div>
+                          </div>`
+                          )
+                          .join('')
+                  }
+                </div>
+              </div>
+            </div>`;
+          refreshIcons();
+          return;
+        }
+
+        // Clear All-Time History Modal
+        if (state.modal === 'clearHistory') {
+          root.innerHTML = `
+            <div class="fixed inset-0 z-50 flex items-center justify-center p-4">
+              <div data-action="close-modal" class="absolute inset-0 bg-black/75 backdrop-blur-sm"></div>
+              <div class="relative z-10 w-full max-w-xs bg-[#111822] border border-white/15 rounded-2xl p-5 shadow-2xl">
+                <h3 class="text-base font-bold text-white mb-1.5">Clear All-Time Stats?</h3>
+                <p class="text-xs text-slate-400 leading-relaxed mb-5">This will permanently delete all ${state.gameHistory.length} saved games and reset everyone's All-Time stats to 0.</p>
+                <div class="flex gap-2">
+                  <button type="button" data-action="close-modal" class="flex-1 py-2.5 rounded-xl bg-[#161f2c] text-slate-200 text-xs font-bold">Cancel</button>
+                  <button type="button" data-action="confirm-clear-history" class="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold">Clear All</button>
+                </div>
+              </div>
+            </div>`;
+          refreshIcons();
+          return;
+        }
+
+        // Backup & Restore Modal (Tab 5)
+        if (state.modal === 'backup') {
+          const pending = state.pendingRestoreData;
+          root.innerHTML = `
+            <div class="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-4">
+              <div data-action="close-modal" class="absolute inset-0 bg-black/75 backdrop-blur-sm"></div>
+              <div class="relative z-10 w-full max-w-sm bg-[#111822] border border-white/15 rounded-2xl p-5 shadow-2xl">
+                <div class="flex items-center justify-between mb-3">
+                  <div class="flex items-center gap-2 text-emerald-400">${icon('hard-drive', 18)}<h3 class="text-base font-bold text-white">Backup &amp; Restore</h3></div>
+                  <button type="button" data-action="close-modal" class="p-1 rounded-lg text-slate-400 hover:text-white">${icon('x', 18)}</button>
+                </div>
+                <p class="text-xs text-slate-400 leading-relaxed mb-4">Export all players, chip values, saved games, and settlement payments into a .json file, or restore a previous backup.</p>
+                <button type="button" data-action="export-backup" class="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-2 mb-2.5">${icon('download', 15)}<span>Export Backup (.json)</span></button>
+                <button type="button" data-action="trigger-import-backup" class="w-full py-2.5 px-4 rounded-xl bg-[#161f2c] hover:bg-white/10 text-slate-200 border border-white/10 text-xs font-bold flex items-center justify-center gap-2">${icon('upload', 15)}<span>Import Backup File (.json)</span></button>
+                ${
+                  state.backupError
+                    ? `<div class="mt-3 p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">${icon('alert-circle', 14)}<span>${escapeHtml(state.backupError)}</span></div>`
+                    : ''
+                }
+                ${
+                  pending
+                    ? `<div class="mt-3 p-3 rounded-xl bg-[#090d12] border border-emerald-500/40 space-y-2">
+                         <div class="text-xs text-slate-200 font-semibold">Ready to Restore:</div>
+                         <div class="text-[11px] text-slate-400 space-y-0.5">
+                           <div>• ${pending.players.length} Players</div>
+                           <div>• ${pending.chipRows.length} Chip Denominations</div>
+                           <div>• ${pending.gameHistory.length} Saved Games</div>
+                           <div>• ${pending.globalPayments.length} Settlement Payments</div>
+                         </div>
+                         <div class="flex gap-2 pt-1">
+                           <button type="button" data-action="cancel-restore" class="flex-1 py-2 rounded-lg bg-[#161f2c] text-slate-300 text-xs font-bold">Cancel</button>
+                           <button type="button" data-action="confirm-restore" class="flex-1 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold">Confirm Restore</button>
+                         </div>
+                       </div>`
+                    : ''
+                }
+              </div>
+            </div>`;
+          refreshIcons();
+          return;
+        }
+      }
+
+      function renderApp() {
+        renderHeader();
+        renderMain();
+        renderNav();
+        renderModals();
+        refreshIcons();
+      }
+
+      // =========================================================================
+      // 7. LIVE IN-PLACE DOM UPDATES (Prevents input focus loss while typing)
+      // =========================================================================
+      function updateGameTotalsInPlace(playerId) {
+        const player = state.players.find((p) => p.id === playerId);
+        if (player) {
+          const potVal = Number(player.pot) || 0;
+          const inHandVal = Number(player.inHand) || 0;
+          const total = formatCalcNumber(inHandVal - potVal);
+
+          const totalEl = document.querySelector(`[data-player-total="${CSS.escape(playerId)}"]`);
+          const rowEl = document.querySelector(`[data-player-row="${CSS.escape(playerId)}"]`);
+          if (totalEl) {
+            totalEl.textContent = total > 0 ? `+${total}` : `${total}`;
+            totalEl.className = `col-span-2 px-2 py-2.5 text-right font-mono tabular-nums text-sm font-extrabold ${
+              total > 0 ? 'text-emerald-400' : total < 0 ? 'text-rose-400' : 'text-slate-400'
+            }`;
+          }
+          if (rowEl) {
+            rowEl.className = `grid grid-cols-12 items-center transition-colors ${
+              total > 0 ? 'bg-emerald-950/35' : total < 0 ? 'bg-rose-950/35' : 'bg-[#0c1118]'
+            }`;
+          }
+        }
+
+        const summary = getGameSummary();
+        const heroPot = document.getElementById('hero-total-pot');
+        const heroActive = document.getElementById('hero-active-players');
+        const heroPill = document.getElementById('hero-balance-pill');
+        const footerPot = document.getElementById('footer-total-pot');
+        const footerInHand = document.getElementById('footer-total-inhand');
+        const footerDiff = document.getElementById('footer-net-diff');
+
+        if (heroPot) heroPot.textContent = summary.totalPot;
+        if (heroActive) {
+          heroActive.innerHTML = `${summary.activePlayers} active • In Hand: <span class="text-slate-200 font-mono font-semibold">${summary.totalInHand}</span>`;
+        }
+        if (heroPill) {
+          heroPill.innerHTML = summary.isBalanced
+            ? `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/35 text-[11px] font-bold">${icon('check-circle-2', 12)}Balanced</span>`
+            : summary.totalPot === 0 && summary.totalInHand === 0
+            ? `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/5 text-slate-400 border border-white/10 text-[11px] font-semibold">Ready to play</span>`
+            : `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-300 border border-amber-400/35 text-[11px] font-bold">${icon('alert-circle', 12)}${
+                summary.netDifference > 0
+                  ? `Over +${summary.netDifference}`
+                  : `Short ${Math.abs(summary.netDifference)}`
+              }</span>`;
+          refreshIcons();
+        }
+        if (footerPot) footerPot.textContent = summary.totalPot;
+        if (footerInHand) footerInHand.textContent = summary.totalInHand;
+        if (footerDiff) {
+          footerDiff.textContent = summary.netDifference > 0 ? `+${summary.netDifference}` : summary.netDifference;
+          footerDiff.className = `col-span-2 px-2 py-2.5 text-right font-mono tabular-nums ${
+            summary.netDifference === 0 ? 'text-emerald-400' : 'text-amber-400'
+          }`;
+        }
+      }
+
+      function updateChipTotalsInPlace(rowId) {
+        const row = state.chipRows.find((r) => r.id === rowId);
+        if (row) {
+          const valNum = parseFloat(row.value) || 0;
+          const chipsNum = parseFloat(row.chips) || 0;
+          const rowTotal = formatCalcNumber(valNum * chipsNum);
+          const el = document.querySelector(`[data-chip-total="${CSS.escape(rowId)}"]`);
+          if (el) el.textContent = rowTotal;
+        }
+        const chipSummary = getChipSummary();
+        const grandEl = document.getElementById('chips-grand-total');
+        const countEl = document.getElementById('chips-total-count');
+        const sendBtn = document.getElementById('send-chips-btn');
+        if (grandEl) grandEl.textContent = chipSummary.grandTotal;
+        if (countEl) countEl.textContent = `${chipSummary.totalChipsCount} chips counted`;
+        if (sendBtn) {
+          sendBtn.innerHTML = `<span>Send ${chipSummary.grandTotal} to Player's In Hand</span>${icon('arrow-up-right', 15)}`;
+          refreshIcons();
+        }
+      }
+
+      // =========================================================================
+      // 8. EVENT DELEGATION (Click, Input, Blur, Submit, File Change)
+      // =========================================================================
+      document.addEventListener('click', (e) => {
+        const actionEl = e.target.closest('[data-action]');
+        if (!actionEl) return;
+        const action = actionEl.dataset.action;
+
+        switch (action) {
+          case 'switch-tab':
+            state.activeTab = actionEl.dataset.tab;
+            state.isEditMode = false;
+            state.isAddingPlayer = false;
+            renderApp();
+            break;
+
+          case 'toggle-add-player':
+            state.isAddingPlayer = !state.isAddingPlayer;
+            renderApp();
+            if (state.isAddingPlayer) document.getElementById('new-player-input')?.focus();
+            break;
+
+          case 'cancel-add-player':
+            state.isAddingPlayer = false;
+            state.newPlayerName = '';
+            renderApp();
+            break;
+
+          case 'toggle-edit-mode':
+            if (state.isEditMode && state.activeTab === 'game') {
+              state.players = sortPlayersAlphabetically(state.players);
+              persistAll();
+            }
+            state.isEditMode = !state.isEditMode;
+            renderApp();
+            break;
+
+          case 'delete-player':
+            state.players = sortPlayersAlphabetically(
+              state.players.filter((p) => p.id !== actionEl.dataset.id)
+            );
+            persistAll();
+            renderApp();
+            break;
+
+          case 'open-rebuy':
+            state.rebuyPlayerId = actionEl.dataset.id;
+            state.modal = 'rebuy';
+            renderModals();
+            break;
+
+          case 'apply-rebuy-preset': {
+            const amt = Number(actionEl.dataset.amount);
+            if (state.rebuyPlayerId && amt > 0) {
+              state.players = state.players.map((p) =>
+                p.id === state.rebuyPlayerId
+                  ? { ...p, pot: formatCalcNumber((Number(p.pot) || 0) + amt) }
+                  : p
+              );
+              persistAll();
+              state.modal = null;
+              state.rebuyPlayerId = null;
+              renderApp();
+            }
+            break;
+          }
+
+          case 'open-reset-modal':
+            state.modal = 'resetGame';
+            renderModals();
+            break;
+
+          case 'confirm-reset-game':
+            state.players = state.players.map((p) => ({ ...p, pot: 0, inHand: 0 }));
+            state.settledTransferIds = [];
+            persistAll();
+            state.modal = null;
+            renderApp();
+            break;
+
+          // Tab 2: Chips
+          case 'open-add-chip-modal':
+            state.chipModalError = '';
+            state.modal = 'addChipValue';
+            renderModals();
+            break;
+
+          case 'delete-chip-row':
+            state.chipRows = state.chipRows.filter((r) => r.id !== actionEl.dataset.id);
+            persistAll();
+            renderApp();
+            break;
+
+          case 'clear-chip-counts':
+            state.chipRows = state.chipRows.map((r) => ({ ...r, chips: 0 }));
+            persistAll();
+            renderApp();
+            break;
+
+          case 'open-send-chips':
+            state.modal = 'sendChips';
+            renderModals();
+            break;
+
+          case 'confirm-send-chips': {
+            const targetId = actionEl.dataset.id;
+            const target = state.players.find((p) => p.id === targetId);
+            const chipSummary = getChipSummary();
+            if (target) {
+              state.players = state.players.map((p) =>
+                p.id === targetId ? { ...p, inHand: chipSummary.grandTotal } : p
+              );
+              persistAll();
+              state.modal = null;
+              showFeedback('chips', `Set ${target.name}'s In Hand to ${chipSummary.grandTotal}`);
+            }
+            break;
+          }
+
+          // Tab 3: P&L
+          case 'set-pnl-view':
+            state.pnlSubView = actionEl.dataset.view;
+            renderApp();
+            break;
+
+          case 'toggle-transfer-paid': {
+            const tid = actionEl.dataset.id;
+            if (state.settledTransferIds.includes(tid)) {
+              state.settledTransferIds = state.settledTransferIds.filter((id) => id !== tid);
+            } else {
+              state.settledTransferIds = [...state.settledTransferIds, tid];
+            }
+            persistAll();
+            renderApp();
+            break;
+          }
+
+          case 'clear-paid-transfers':
+            state.settledTransferIds = [];
+            persistAll();
+            renderApp();
+            break;
+
+          case 'export-game-pdf':
+            exportGamePDF();
+            break;
+
+          // Tab 4: Owed
+          case 'set-owed-view':
+            state.owedSubView = actionEl.dataset.view;
+            renderApp();
+            break;
+
+          case 'copy-owed-whatsapp':
+            copyOwedForWhatsApp();
+            break;
+
+          case 'toggle-show-settled':
+            state.showSettledPlayers = !state.showSettledPlayers;
+            renderApp();
+            break;
+
+          case 'quick-mark-paid': {
+            const from = actionEl.dataset.from;
+            const to = actionEl.dataset.to;
+            const amount = formatCalcNumber(Number(actionEl.dataset.amount));
+            if (from && to && amount > 0) {
+              const now = new Date();
+              const newId = `pmt-${Date.now()}`;
+              state.globalPayments = [
+                {
+                  id: newId,
+                  from,
+                  to,
+                  amount,
+                  method: 'UPI',
+                  note: '',
+                  date: now.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }),
+                  time: now.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }),
+                },
+                ...state.globalPayments,
+              ];
+              state.lastPaymentUndoId = newId;
+              persistAll();
+              showFeedback('owed', `Paid: ${from} → ${to} (${formatTwoDecimals(amount)})`, 4500);
+            }
+            break;
+          }
+
+          case 'undo-last-payment':
+            if (state.lastPaymentUndoId) {
+              state.globalPayments = state.globalPayments.filter((p) => p.id !== state.lastPaymentUndoId);
+              state.lastPaymentUndoId = null;
+              persistAll();
+              showFeedback('owed', 'Payment undone.');
+            }
+            break;
+
+          case 'open-partial-payment':
+            state.paymentModalError = '';
+            state.paymentPrefill = {
+              from: actionEl.dataset.from || '',
+              to: actionEl.dataset.to || '',
+              amount: actionEl.dataset.amount || '',
+              method: 'UPI',
+              note: '',
+            };
+            state.modal = 'recordPayment';
+            renderModals();
+            break;
+
+          case 'open-settle-player': {
+            const name = actionEl.dataset.name || '';
+            const bal = Number(actionEl.dataset.balance) || 0;
+            state.paymentModalError = '';
+            state.paymentPrefill = {
+              from: bal < 0 ? name : '',
+              to: bal > 0 ? name : '',
+              amount: String(formatCalcNumber(Math.abs(bal))),
+              method: 'UPI',
+              note: '',
+            };
+            state.modal = 'recordPayment';
+            renderModals();
+            break;
+          }
+
+          case 'open-record-payment':
+            state.paymentModalError = '';
+            state.paymentPrefill = { from: '', to: '', amount: '', method: 'UPI', note: '' };
+            state.modal = 'recordPayment';
+            renderModals();
+            break;
+
+          case 'set-payment-method':
+            state.paymentPrefill = {
+              ...state.paymentPrefill,
+              from: document.getElementById('pmt-from')?.value ?? state.paymentPrefill.from,
+              to: document.getElementById('pmt-to')?.value ?? state.paymentPrefill.to,
+              amount: document.getElementById('pmt-amount')?.value ?? state.paymentPrefill.amount,
+              note: document.getElementById('pmt-note')?.value ?? state.paymentPrefill.note,
+              method: actionEl.dataset.method || 'UPI',
+            };
+            renderModals();
+            break;
+
+          case 'fill-full-owed': {
+            const amtInput = document.getElementById('pmt-amount');
+            if (amtInput) amtInput.value = actionEl.dataset.amount || '';
+            break;
+          }
+
+          case 'ask-delete-payment':
+            state.deletePaymentId = actionEl.dataset.id;
+            state.modal = 'deletePayment';
+            renderModals();
+            break;
+
+          case 'confirm-delete-payment':
+            if (state.deletePaymentId) {
+              state.globalPayments = state.globalPayments.filter((p) => p.id !== state.deletePaymentId);
+              state.deletePaymentId = null;
+              state.modal = null;
+              persistAll();
+              showFeedback('owed', 'Payment removed from history.');
+            }
+            break;
+
+          // Tab 5: All-Time
+          case 'toggle-alltime-sort':
+            state.allTimeSortMode = state.allTimeSortMode === 'alpha' ? 'rank' : 'alpha';
+            renderApp();
+            break;
+
+          case 'open-player-stats':
+            state.selectedStatPlayerKey = actionEl.dataset.key;
+            state.modal = 'playerStats';
+            renderModals();
+            break;
+
+          case 'open-save-game':
+            state.modal = 'saveGame';
+            renderModals();
+            break;
+
+          case 'confirm-save-game': {
+            const shouldReset = actionEl.dataset.reset === 'true';
+            const entries = getCurrentGameEntries();
+            if (entries.length === 0) {
+              state.modal = null;
+              showFeedback('alltime', 'No active Pot or In Hand values to save.');
+              break;
+            }
+            const now = new Date();
+            const newRecord = {
+              id: Date.now().toString(),
+              date: now.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }),
+              time: now.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }),
+              entries: entries.map((en) => ({ name: en.name, net: en.net })),
+            };
+            state.gameHistory = [newRecord, ...state.gameHistory];
+            if (shouldReset) {
+              state.players = state.players.map((p) => ({ ...p, pot: 0, inHand: 0 }));
+              state.settledTransferIds = [];
+            }
+            persistAll();
+            state.modal = null;
+            showFeedback(
+              'alltime',
+              shouldReset ? 'Game saved to All-Time & sheet reset!' : 'Game saved to All-Time stats!'
+            );
+            break;
+          }
+
+          case 'open-history-log':
+            state.modal = 'historyLog';
+            renderModals();
+            break;
+
+          case 'delete-saved-game':
+            state.gameHistory = state.gameHistory.filter((g) => g.id !== actionEl.dataset.id);
+            persistAll();
+            renderApp();
+            break;
+
+          case 'open-clear-history':
+            state.modal = 'clearHistory';
+            renderModals();
+            break;
+
+          case 'confirm-clear-history':
+            state.gameHistory = [];
+            persistAll();
+            state.modal = null;
+            showFeedback('alltime', 'All-Time stats cleared.');
+            break;
+
+          case 'export-alltime-pdf':
+            exportAllTimePDF();
+            break;
+
+          case 'open-backup-modal':
+            state.backupError = '';
+            state.pendingRestoreData = null;
+            state.modal = 'backup';
+            renderModals();
+            break;
+
+          case 'export-backup':
+            exportBackupJSON();
+            break;
+
+          case 'trigger-import-backup':
+            document.getElementById('backup-file-input')?.click();
+            break;
+
+          case 'cancel-restore':
+            state.pendingRestoreData = null;
+            renderModals();
+            break;
+
+          case 'confirm-restore':
+            if (state.pendingRestoreData) {
+              state.players = state.pendingRestoreData.players;
+              state.chipRows = state.pendingRestoreData.chipRows;
+              state.gameHistory = state.pendingRestoreData.gameHistory;
+              state.globalPayments = state.pendingRestoreData.globalPayments;
+              state.settledTransferIds = [];
+              state.pendingRestoreData = null;
+              state.backupError = '';
+              state.modal = null;
+              persistAll();
+              showFeedback('alltime', 'Backup restored successfully!');
+            }
+            break;
+
+          case 'close-modal':
+            state.modal = null;
+            state.rebuyPlayerId = null;
+            state.selectedStatPlayerKey = null;
+            state.deletePaymentId = null;
+            renderModals();
+            break;
+        }
+      });
+
+      document.addEventListener('input', (e) => {
+        const target = e.target;
+        if (!target) return;
+
+        if (target.id === 'new-player-input') {
+          state.newPlayerName = target.value;
+          return;
+        }
+
+        const kind = target.dataset.input;
+        const id = target.dataset.id;
+        if (!kind || !id) return;
+
+        if (kind === 'player-pot' || kind === 'player-inhand') {
+          const field = kind === 'player-pot' ? 'pot' : 'inHand';
+          const val = target.value === '' ? '' : Math.max(0, Number(target.value));
+          state.players = state.players.map((p) => (p.id === id ? { ...p, [field]: val } : p));
+          persistAll();
+          updateGameTotalsInPlace(id);
+        } else if (kind === 'player-name') {
+          state.players = state.players.map((p) => (p.id === id ? { ...p, name: target.value } : p));
+          persistAll();
+        } else if (kind === 'chip-count') {
+          const val = target.value === '' ? '' : Math.max(0, Number(target.value));
+          state.chipRows = state.chipRows.map((r) => (r.id === id ? { ...r, chips: val } : r));
+          persistAll();
+          updateChipTotalsInPlace(id);
+        }
+      });
+
+      document.addEventListener(
+        'blur',
+        (e) => {
+          const target = e.target;
+          if (!target || !target.dataset) return;
+          const kind = target.dataset.input;
+          const id = target.dataset.id;
+          if (!kind || !id) return;
+
+          if (kind === 'player-pot' || kind === 'player-inhand') {
+            const field = kind === 'player-pot' ? 'pot' : 'inHand';
+            state.players = state.players.map((p) =>
+              p.id === id && (p[field] === '' || isNaN(Number(p[field]))) ? { ...p, [field]: 0 } : p
+            );
+            persistAll();
+            if (target.value === '') target.value = '0';
+            updateGameTotalsInPlace(id);
+          } else if (kind === 'player-name') {
+            state.players = sortPlayersAlphabetically(state.players);
+            persistAll();
+            renderApp();
+          } else if (kind === 'chip-count') {
+            state.chipRows = state.chipRows.map((r) =>
+              r.id === id && (r.chips === '' || isNaN(Number(r.chips))) ? { ...r, chips: 0 } : r
+            );
+            persistAll();
+            if (target.value === '') target.value = '0';
+            updateChipTotalsInPlace(id);
+          }
+        },
+        true
+      );
+
+      document.addEventListener('change', (e) => {
+        if (e.target && e.target.id === 'pmt-from') {
+          state.paymentPrefill = {
+            ...state.paymentPrefill,
+            from: e.target.value,
+            to: document.getElementById('pmt-to')?.value ?? state.paymentPrefill.to,
+            amount: document.getElementById('pmt-amount')?.value ?? state.paymentPrefill.amount,
+            note: document.getElementById('pmt-note')?.value ?? state.paymentPrefill.note,
+          };
+          renderModals();
+        }
+      });
+
+      document.addEventListener('submit', (e) => {
+        if (e.target.id === 'add-player-form') {
+          e.preventDefault();
+          const trimmed = (state.newPlayerName || '').trim();
+          if (!trimmed) return;
+          state.players = sortPlayersAlphabetically([
+            ...state.players,
+            { id: Date.now().toString(), name: trimmed, pot: 0, inHand: 0 },
+          ]);
+          state.newPlayerName = '';
+          state.isAddingPlayer = false;
+          persistAll();
+          renderApp();
+        } else if (e.target.id === 'rebuy-custom-form') {
+          e.preventDefault();
+          const amt = formatCalcNumber(parseFloat(document.getElementById('rebuy-custom-input')?.value));
+          if (state.rebuyPlayerId && Number.isFinite(amt) && amt > 0) {
+            state.players = state.players.map((p) =>
+              p.id === state.rebuyPlayerId
+                ? { ...p, pot: formatCalcNumber((Number(p.pot) || 0) + amt) }
+                : p
+            );
+            persistAll();
+            state.modal = null;
+            state.rebuyPlayerId = null;
+            renderApp();
+          }
+        } else if (e.target.id === 'add-chip-value-form') {
+          e.preventDefault();
+          const val = formatCalcNumber(parseFloat(document.getElementById('new-chip-value-input')?.value));
+          if (!Number.isFinite(val) || val <= 0) {
+            state.chipModalError = 'Please enter a valid number greater than 0.';
+            renderModals();
+            return;
+          }
+          if (state.chipRows.some((r) => formatCalcNumber(parseFloat(r.value)) === val)) {
+            state.chipModalError = `Chip value ${val} already exists.`;
+            renderModals();
+            return;
+          }
+          state.chipRows = sortChipsAscending([
+            ...state.chipRows,
+            { id: `c-${Date.now()}`, value: val, chips: 0 },
+          ]);
+          persistAll();
+          state.modal = null;
+          state.chipModalError = '';
+          renderApp();
+        } else if (e.target.id === 'record-payment-form') {
+          e.preventDefault();
+          const from = document.getElementById('pmt-from')?.value || '';
+          const to = document.getElementById('pmt-to')?.value || '';
+          const amt = formatCalcNumber(parseFloat(document.getElementById('pmt-amount')?.value));
+          const note = (document.getElementById('pmt-note')?.value || '').trim();
+          const method = state.paymentPrefill.method || 'UPI';
+
+          if (!from || !to) {
+            state.paymentModalError = 'Please select both players.';
+            renderModals();
+            return;
+          }
+          if (from.toLowerCase() === to.toLowerCase()) {
+            state.paymentModalError = 'Sender and receiver must be different players.';
+            renderModals();
+            return;
+          }
+          if (!Number.isFinite(amt) || amt <= 0) {
+            state.paymentModalError = 'Please enter a valid amount greater than 0.';
+            renderModals();
+            return;
+          }
+
+          const now = new Date();
+          const newId = `pmt-${Date.now()}`;
+          state.globalPayments = [
+            {
+              id: newId,
+              from,
+              to,
+              amount: amt,
+              method,
+              note,
+              date: now.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }),
+              time: now.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }),
+            },
+            ...state.globalPayments,
+          ];
+          state.lastPaymentUndoId = newId;
+          persistAll();
+          state.modal = null;
+          state.paymentModalError = '';
+          showFeedback('owed', `Logged (${method}): ${from} → ${to} (${formatTwoDecimals(amt)})`, 4500);
+        }
+      });
+
+      document.getElementById('backup-file-input')?.addEventListener('change', (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          try {
+            const parsed = JSON.parse(String(ev.target?.result || ''));
+            if (!parsed || !Array.isArray(parsed.players) || !Array.isArray(parsed.gameHistory)) {
+              state.backupError = 'Invalid backup file. Please choose a Poker Tracker .json backup.';
+              state.pendingRestoreData = null;
+              renderModals();
+              return;
+            }
+            state.backupError = '';
+            state.pendingRestoreData = {
+              players: sortPlayersAlphabetically(parsed.players),
+              chipRows: Array.isArray(parsed.chipRows) ? sortChipsAscending(parsed.chipRows) : INITIAL_CHIPS,
+              gameHistory: parsed.gameHistory,
+              globalPayments: Array.isArray(parsed.globalPayments) ? parsed.globalPayments : [],
+            };
+            renderModals();
+          } catch (err) {
+            console.error('Backup parse error:', err);
+            state.backupError = 'Could not read file. Ensure it is a valid .json backup.';
+            state.pendingRestoreData = null;
+            renderModals();
+          }
+        };
+        reader.readAsText(file);
+        e.target.value = '';
+      });
+
+      // Initial Render
+      renderApp();
+    })();
+  </script>
+</body>
+</html>
