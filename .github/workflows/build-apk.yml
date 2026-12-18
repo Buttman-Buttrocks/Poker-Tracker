@@ -18,6 +18,10 @@ jobs:
             npx cap add android
             cp -r android_custom/. android/ 2>/dev/null || true
           fi
+      - run: |
+          if ! grep -q "kotlin-gradle-plugin" android/build.gradle; then
+            sed -i '/com.android.tools.build:gradle/a \        classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:2.1.20"' android/build.gradle
+          fi
       - run: npx cap sync android
       - run: chmod +x android/gradlew && cd android && ./gradlew assembleDebug
       - uses: actions/upload-artifact@v4
